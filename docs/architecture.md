@@ -452,7 +452,10 @@ A second raster mode alongside `apt`, but **audio-rate** and colour. The
    sample each component at the mode's pixel clock and convert to RGB.
    Scottie / Martin are sequential RGB (with Scottie's oddball
    between-blue-and-red sync taken as the line boundary → R,G,B); Robot 36
-   and the PD family are YCrCb (`ycc_row`).
+   and the PD family are YCrCb (`ycc_row`). A Robot 36
+   line's separator tone says whether its colour scan is R-Y or B-Y; the pair of
+   lines shares both. Mode timings follow the Barber (N7CXI) specification and a
+   test holds `sstv::modes` to it.
 
 Output is `sstv::Image` — an RGBA canvas that resizes on a mode change and
 clears on each frame's first row — encoded as `[u32 w][u32 h][RGBA]` at

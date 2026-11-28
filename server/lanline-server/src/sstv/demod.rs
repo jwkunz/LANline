@@ -9,7 +9,7 @@
 //! Self-contained primitives (own NCO / FIR / one-pole / resampler), mirroring
 //! `crate::apt::demod` — the decode logic is unit-testable without a radio.
 
-use super::modes::{by_key, by_vis, Color, Mode};
+use super::modes::{by_key, by_vis, Color, Mode, ROBOT36_PORCH_SECS, ROBOT36_SEP_SECS};
 use num_complex::Complex32;
 use std::collections::VecDeque;
 use std::f64::consts::PI;
@@ -218,10 +218,16 @@ struct Frame {
     line_start: f64,
     /// Measured line period (EMA), audio samples.
     line_est: f64,
+    /// Image rows emitted.
     rows: usize,
+    /// Transmit lines decoded. Differs from `rows` in the PD family (two rows
+    /// per line) and Robot 36 (a row can wait for its partner line).
+    lines: usize,
     /// Robot 36 carried chroma.
     ry: Option<Vec<f32>>,
     by: Option<Vec<f32>>,
+    /// Robot 36: brightness of an R-Y line, waiting for the pair's B-Y.
+    held: Option<Vec<f32>>,
 }
 
 enum State {
@@ -457,8 +463,10 @@ impl SstvDemod {
                         line_start: self.start_onset as f64,
                         line_est: mode.line * AUDIO_RATE,
                         rows: 0,
+                        lines: 0,
                         ry: None,
                         by: None,
+                        held: None,
                     });
                     self.reset_runs();
                     return true;
@@ -531,8 +539,10 @@ impl SstvDemod {
                     line_start: after as f64,
                     line_est: mode.line * AUDIO_RATE,
                     rows: 0,
+                    lines: 0,
                     ry: None,
                     by: None,
+                    held: None,
                 });
                 return true;
             }
@@ -545,11 +555,11 @@ impl SstvDemod {
         let fs = AUDIO_RATE;
         let ms = fs / 1000.0;
         let m = f.mode;
-        // Need the *current* line fully buffered before decoding it. For rows
+        // Need the *current* line fully buffered before decoding it. For lines
         // ≥ 1 `f.line_start` still points at the previous line's sync here
         // (it's advanced below), so look a whole line further ahead — otherwise
         // `scan`'s `unwrap_or(0.0)` pads the unread tail with black.
-        let line_base = if f.rows == 0 { f.line_start } else { f.line_start + f.line_est };
+        let line_base = if f.lines == 0 { f.line_start } else { f.line_start + f.line_est };
         let need_through = line_base + m.line * fs + 24.0 * ms;
         if self.interp(need_through).is_none() {
             self.state = State::Frame(f);
@@ -559,7 +569,7 @@ impl SstvDemod {
         // Re-find this line's sync leading edge (slant / drift correction).
         // Row 0 refines against a ±12 ms window too — it has no previous line
         // but `line_start` from the VIS decode is only roughly placed.
-        let expect = if f.rows == 0 { f.line_start } else { f.line_start + f.line_est };
+        let expect = if f.lines == 0 { f.line_start } else { f.line_start + f.line_est };
         let sync = m.sync * fs;
         let sep = m.sep * fs;
         let mut edge = expect;
@@ -576,12 +586,12 @@ impl SstvDemod {
             k += 0.5 * ms;
         }
         if best < 120.0 {
-            if f.rows > 0 {
+            if f.lines > 0 {
                 let measured = (edge - f.line_start).clamp(m.line * fs * 0.9, m.line * fs * 1.1);
                 f.line_est = f.line_est * 0.8 + measured * 0.2;
             }
             f.line_start = edge;
-        } else if f.rows > 0 {
+        } else if f.lines > 0 {
             f.line_start = expect;
         }
 
@@ -617,15 +627,38 @@ impl SstvDemod {
             }
             Color::Robot36 => {
                 let y = scan(base, m.width, px);
-                let chroma = scan(base + m.width as f64 * px + sep, m.width, px * 2.0);
-                if f.rows % 2 == 0 {
+                // After the Y scan: a separator whose tone says which colour
+                // follows, a porch, then that colour at half the pixel time.
+                let sep_start = base + m.width as f64 * px;
+                let sep_len = ROBOT36_SEP_SECS * fs * clock;
+                let porch = ROBOT36_PORCH_SECS * fs * clock;
+                let is_ry = match self.window_mean(sep_start + sep_len * 0.5, sep_len * 0.3) {
+                    Some(tone) if tone < 1750.0 => true,
+                    Some(tone) if tone > 2050.0 => false,
+                    // unreadable: assume the picture began on an even line
+                    _ => f.lines % 2 == 0,
+                };
+                let chroma = scan(sep_start + sep_len + porch, m.width, px * 0.5);
+
+                // Both rows of a pair use both colour scans, so a row sent
+                // with R-Y waits for the B-Y that follows it.
+                let mut luma = Vec::with_capacity(2);
+                if is_ry {
                     f.ry = Some(chroma);
+                    // two R-Y lines running: the partner was lost
+                    luma.extend(f.held.replace(y));
                 } else {
                     f.by = Some(chroma);
+                    luma.extend(f.held.take());
+                    luma.push(y);
                 }
-                let ry = f.ry.clone().unwrap_or_else(|| vec![0.5; m.width]);
-                let by = f.by.clone().unwrap_or_else(|| vec![0.5; m.width]);
-                vec![ycc_row(&y, &ry, &by, m.width)]
+                if f.lines + 1 >= m.transmit_lines() {
+                    luma.extend(f.held.take());
+                }
+                let neutral = vec![0.5; m.width];
+                let ry = f.ry.as_ref().unwrap_or(&neutral);
+                let by = f.by.as_ref().unwrap_or(&neutral);
+                luma.iter().map(|y| ycc_row(y, ry, by, m.width)).collect()
             }
             Color::Pd => {
                 let w = m.width;
@@ -637,16 +670,21 @@ impl SstvDemod {
             }
         };
 
-        let mut done = false;
+        let first_new = out.len();
         for rgb in new_rows {
             if f.rows >= m.height {
-                done = true;
                 break;
             }
             let y = f.rows;
             f.rows += 1;
-            done = f.rows >= m.height;
-            out.push(Row { y, rgb, mode: m.name, width: m.width, height: m.height, frame_done: done });
+            out.push(Row { y, rgb, mode: m.name, width: m.width, height: m.height, frame_done: false });
+        }
+        f.lines += 1;
+        let done = f.rows >= m.height || f.lines >= m.transmit_lines();
+        if done {
+            if let Some(last) = out[first_new..].last_mut() {
+                last.frame_done = true;
+            }
         }
 
         if done {
