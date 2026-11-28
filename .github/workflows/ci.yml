@@ -4,7 +4,7 @@ name: CI
 #   - lanline-server "demo" builds: no SoapySDR, nothing to install, no real radio
 #   - lanline-server "radio" builds (+ lanline-hypervisor): drive a real SDR
 #     through a SoapySDR install on the user's computer
-#   - the Android debug APK
+#   - the Android release APK
 # each on Linux, macOS and Windows (the APK once). A `v*` tag publishes them all
 # as a GitHub release.
 
@@ -254,7 +254,7 @@ jobs:
           if-no-files-found: error
 
   android:
-    name: Android debug APK
+    name: Android release APK
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -269,14 +269,32 @@ jobs:
           java-version: 17
       # The runner image already has the Android SDK; Gradle fetches anything missing.
       - uses: gradle/actions/setup-gradle@v4
+      - name: Load the release signing key
+        if: github.event_name != 'pull_request'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+        run: |
+          test -n "$KEYSTORE_BASE64"
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          echo "RELEASE_STORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
       - name: Build APK (Gradle builds the web client the app bundles)
+        env:
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         working-directory: client/Android
-        run: ./gradlew :app:assembleDebug --no-daemon
-      - run: cp client/Android/app/build/outputs/apk/debug/app-debug.apk lanline-debug.apk
+        run: ./gradlew :app:assembleRelease --no-daemon
+      - name: Collect the APK and check its signature
+        run: |
+          apk=$(ls client/Android/app/build/outputs/apk/release/app-release*.apk)
+          if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
+            "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner" verify --print-certs "$apk"
+          fi
+          cp "$apk" lanline.apk
       - uses: actions/upload-artifact@v4
         with:
           name: android-apk
-          path: lanline-debug.apk
+          path: lanline.apk
           if-no-files-found: error
 
   clippy:
@@ -360,7 +378,7 @@ jobs:
           for f in lanline-*-demo.* lanline-*-radio.*; do
             mv "$f" "lanline-$TAG-${f#lanline-}"
           done
-          mv lanline-debug.apk "lanline-$TAG-android-debug.apk"
+          mv lanline.apk "lanline-$TAG-android.apk"
           cat > ../notes.md <<NOTES
           ## Which download?
 

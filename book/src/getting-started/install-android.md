@@ -12,15 +12,15 @@ Needs Android 8.0 or newer.
 
 1. On the phone, open the
    [Releases page](https://github.com/jwkunz/LANline/releases) and download
-   `lanline-vX.Y.Z-android-debug.apk`.
+   `lanline-vX.Y.Z-android.apk`.
 2. Open the downloaded file.
 3. Android asks to allow installing apps from this source. Allow it for your
    browser or file manager, then choose **Install**. You can turn the permission
    off afterwards.
 
-This is a *debug* build installed outside the Play Store ("sideloading"). If you
-later install a newer one and Android refuses because the signature differs,
-uninstall the old app first.
+Installing outside the Play Store is called "sideloading". Versions up to 2.8.1
+were *debug* builds with a different signature, so uninstall one of those before
+installing a newer version.
 
 ## Connect
 

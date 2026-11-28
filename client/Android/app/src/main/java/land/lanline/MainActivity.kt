@@ -127,7 +127,7 @@ class MainActivity : AppCompatActivity() {
             @Suppress("DEPRECATION")
             setGeolocationEnabled(true)
         }
-        WebView.setWebContentsDebuggingEnabled(true)
+        WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
 
         // The web client offers file downloads (demod-audio WAV, the NOAA
         // weather-radio transcript .txt) as plain <a download> / attachment

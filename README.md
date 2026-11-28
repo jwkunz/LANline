@@ -7,7 +7,7 @@ LAN-native software-defined radio. A Rust server owns an SDR and puts it on your
 | Where | What |
 |-------|------|
 | **[The LANline Book](https://jwkunz.github.io/LANline/)** | Installation guides, the API with examples, and a radio primer |
-| **[Releases](https://github.com/jwkunz/LANline/releases)** | Server builds for Linux, Windows and macOS, and `lanline-vX.Y.Z-android-debug.apk`, the Android app |
+| **[Releases](https://github.com/jwkunz/LANline/releases)** | Server builds for Linux, Windows and macOS, and `lanline-vX.Y.Z-android.apk`, the Android app |
 
 Each system has two server downloads:
 
@@ -97,7 +97,7 @@ cd client/Android
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-Pass `-PskipWebBuild` to reuse an existing `client/web/dist`. The APK is a debug build; a Play Store upload needs a signed release build, which is not set up here.
+Pass `-PskipWebBuild` to reuse an existing `client/web/dist`. CI signs the release APK with the key in the repository's `RELEASE_*` secrets. A local `assembleRelease` without them produces an unsigned APK.
 
 **Book.** Needs [mdBook](https://rust-lang.github.io/mdBook/).
 
@@ -108,7 +108,7 @@ python3 book/examples/check_examples.py    # runs the examples against a demo se
 
 ## Continuous integration
 
-- **`ci.yml`** runs on pushes to `main`, tags and pull requests: checks the version files agree, builds the web bundle, builds and tests the demo and radio servers on Linux, macOS and Windows, starts each packaged server as a smoke test, builds the debug APK, and runs lint and voice-feature checks.
+- **`ci.yml`** runs on pushes to `main`, tags and pull requests: checks the version files agree, builds the web bundle, builds and tests the demo and radio servers on Linux, macOS and Windows, starts each packaged server as a smoke test, builds the release APK, and runs lint and voice-feature checks.
 - **On a `v*` tag** it also publishes a GitHub release with the six server archives and the APK.
 - **`pages.yml`** builds the book and deploys it to GitHub Pages when `book/` changes on `main`.
 
