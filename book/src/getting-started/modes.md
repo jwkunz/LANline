@@ -67,6 +67,13 @@ location near water. APRS is quieter: allow several minutes.
 
 ## SSTV
 
+> **Known problems in this version.** LANline's picture header does not match the
+> standard, so **Auto** does not decode other people's transmissions
+> ([#12](https://github.com/jwkunz/LANline/issues/12)). Choose the format by hand and start receiving after the header
+> has passed. Other receivers may reject LANline's header, and may show its
+> Scottie pictures slanted ([#13](https://github.com/jwkunz/LANline/issues/13)). Received pictures can have ragged
+> edges ([#14](https://github.com/jwkunz/LANline/issues/14)).
+
 Choose the demodulator (**FM** for 144.500 and the Space Station, **USB** or
 **LSB** for HF), or press a quick-tune button, then start the receiver. The
 picture paints line by line.

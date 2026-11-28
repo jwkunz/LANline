@@ -82,6 +82,9 @@ Your own packet also appears in your packet list and TNC2 feed.
 
 ## Send an SSTV picture
 
+> Other receivers may reject LANline's picture header in some formats, and may
+> show its Scottie pictures slanted. See issues [#12](https://github.com/jwkunz/LANline/issues/12) and [#13](https://github.com/jwkunz/LANline/issues/13).
+
 `POST /sstv/tx?mode=robot36`, in `sstv` mode with the radio running. It transmits
 **FM** on the current frequency.
 
