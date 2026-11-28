@@ -1,0 +1,371 @@
+name: CI
+
+# Builds every deliverable:
+#   - lanline-server "demo" builds: no SoapySDR, nothing to install, no real radio
+#   - lanline-server "radio" builds (+ lanline-hypervisor): drive a real SDR
+#     through a SoapySDR install on the user's computer
+#   - the Android debug APK
+# each on Linux, macOS and Windows (the APK once). A `v*` tag publishes them all
+# as a GitHub release.
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # PothosSDR supplies SoapySDR on Windows. If this URL 404s, pick a file from
+  # https://downloads.myriadrf.org/builds/PothosSDR/ and update the book's
+  # Windows install chapter to match.
+  POTHOS_URL: https://downloads.myriadrf.org/builds/PothosSDR/PothosSDR-2021.07.25-vc16-x64.exe
+
+jobs:
+  version:
+    name: Version files agree
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check VERSION, the copies of it and (for a release) the tag
+        run: node scripts/version.mjs check "${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}"
+
+  web:
+    name: Web client bundle
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: client/web/package-lock.json
+      - run: npm --prefix client/web ci
+      - run: npm --prefix client/web run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: client/web/dist
+          if-no-files-found: error
+
+  demo:
+    name: Server demo build (${{ matrix.platform }})
+    needs: web
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 22.04 keeps the Linux binary usable on glibc 2.35 and newer.
+          - { os: ubuntu-22.04,   platform: linux-x86_64,   ext: tar.gz }
+          - { os: macos-latest,   platform: macos-arm64,    ext: tar.gz }
+          - { os: windows-latest, platform: windows-x86_64, ext: zip }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: server
+          key: demo-${{ matrix.platform }}
+      - name: opus (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libopus-dev pkg-config
+      - name: opus (macOS)
+        if: runner.os == 'macOS'
+        run: brew install opus pkg-config
+      - name: NASM for ring (Windows)
+        if: runner.os == 'Windows'
+        uses: ilammy/setup-nasm@v1
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: client/web/dist
+      # Linux keeps a dynamic libopus.so.0, bundled beside the binary and found
+      # through an $ORIGIN rpath. macOS and Windows link opus statically.
+      - name: Build
+        working-directory: server
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then export RUSTFLAGS='-C link-arg=-Wl,-rpath,$ORIGIN'; fi
+          cargo build --release --locked --no-default-features -p lanline-server
+      - name: Test
+        working-directory: server
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then export RUSTFLAGS='-C link-arg=-Wl,-rpath,$ORIGIN'; fi
+          cargo test --release --locked --no-default-features -p lanline-server
+      - name: Package
+        run: |
+          set -euo pipefail
+          mkdir -p pkg/lanline
+          cp LICENSE pkg/lanline/
+          case "$RUNNER_OS" in
+            Linux)
+              cp server/target/release/lanline-server pkg/lanline/
+              cp -L "$(ldd server/target/release/lanline-server | awk '/libopus\.so/{print $3}')" pkg/lanline/
+              ;;
+            macOS)
+              cp server/target/release/lanline-server pkg/lanline/
+              otool -L pkg/lanline/lanline-server
+              bad=$(otool -L pkg/lanline/lanline-server | tail -n +2 | awk '{print $1}' | grep -vE '^(/usr/lib/|/System/)' || true)
+              if [ -n "$bad" ]; then echo "::error::unexpected dylib dependencies: $bad"; exit 1; fi
+              ;;
+            Windows)
+              cp server/target/release/lanline-server.exe pkg/lanline/
+              # The VC++ runtime, so the zip runs on a bare Windows install.
+              for dll in vcruntime140.dll vcruntime140_1.dll msvcp140.dll; do
+                cp "$SYSTEMROOT/System32/$dll" pkg/lanline/
+              done
+              ;;
+          esac
+      - name: Smoke test the packaged binary
+        run: scripts/smoke-test.sh pkg/lanline/lanline-server
+      - name: Archive
+        run: |
+          name="lanline-${{ matrix.platform }}-demo.${{ matrix.ext }}"
+          if [ "${{ matrix.ext }}" = zip ]; then
+            (cd pkg && 7z a "../$name" lanline)
+          else
+            tar -C pkg -czf "$name" lanline
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: server-${{ matrix.platform }}-demo
+          path: lanline-${{ matrix.platform }}-demo.${{ matrix.ext }}
+          if-no-files-found: error
+
+  radio:
+    name: Server radio build (${{ matrix.platform }})
+    needs: web
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04,   platform: linux-x86_64,   ext: tar.gz }
+          - { os: macos-latest,   platform: macos-arm64,    ext: tar.gz }
+          - { os: windows-latest, platform: windows-x86_64, ext: zip }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: server
+          key: radio-${{ matrix.platform }}
+      - name: SoapySDR + opus + libclang (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libsoapysdr-dev libopus-dev libclang-dev pkg-config
+      - name: SoapySDR + opus + LLVM (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install soapysdr opus llvm pkg-config
+          echo "LIBCLANG_PATH=$(brew --prefix llvm)/lib" >> "$GITHUB_ENV"
+      - name: NASM for ring (Windows)
+        if: runner.os == 'Windows'
+        uses: ilammy/setup-nasm@v1
+      - name: SoapySDR (PothosSDR) + pkg-config (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install --no-progress -y pkgconfiglite
+          $exe = "$env:RUNNER_TEMP\PothosSDR.exe"
+          Invoke-WebRequest -Uri $env:POTHOS_URL -OutFile $exe
+          Start-Process -Wait -FilePath $exe -ArgumentList '/S','/D=C:\PothosSDR'
+          "C:\PothosSDR\bin"                          | Out-File -FilePath $env:GITHUB_PATH -Append
+          "PKG_CONFIG_PATH=C:\PothosSDR\lib\pkgconfig" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "LIBCLANG_PATH=C:\Program Files\LLVM\bin"    | Out-File -FilePath $env:GITHUB_ENV -Append
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: client/web/dist
+      - name: Build
+        working-directory: server
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then export RUSTFLAGS='-C link-arg=-Wl,-rpath,$ORIGIN'; fi
+          cargo build --release --locked -p lanline-server -p lanline-hypervisor
+      - name: Test
+        working-directory: server
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then export RUSTFLAGS='-C link-arg=-Wl,-rpath,$ORIGIN'; fi
+          cargo test --release --locked -p lanline-server -p lanline-hypervisor
+      - name: Package
+        run: |
+          set -euo pipefail
+          mkdir -p pkg/lanline
+          cp LICENSE server/scripts/fleet.toml.sample pkg/lanline/
+          exe=""; if [ "$RUNNER_OS" = Windows ]; then exe=".exe"; fi
+          cp "server/target/release/lanline-server$exe" "server/target/release/lanline-hypervisor$exe" pkg/lanline/
+          case "$RUNNER_OS" in
+            Linux)
+              # opus is bundled; SoapySDR deliberately is not, so that it matches
+              # the user's installed radio drivers.
+              cp -L "$(ldd server/target/release/lanline-server | awk '/libopus\.so/{print $3}')" pkg/lanline/
+              cp server/scripts/lanline-server.service server/scripts/lanline-fleet.service \
+                 server/scripts/run-server.env.sample pkg/lanline/
+              ldd pkg/lanline/lanline-server
+              ;;
+            macOS)
+              cp server/scripts/com.numerius.lanline.plist pkg/lanline/
+              otool -L pkg/lanline/lanline-server
+              ;;
+            Windows)
+              # SoapySDR.dll comes from the user's PothosSDR install.
+              for dll in vcruntime140.dll vcruntime140_1.dll msvcp140.dll; do
+                cp "$SYSTEMROOT/System32/$dll" pkg/lanline/
+              done
+              ;;
+          esac
+      - name: Smoke test the packaged binaries
+        run: |
+          scripts/smoke-test.sh pkg/lanline/lanline-server
+          pkg/lanline/lanline-hypervisor --help > /dev/null
+      - name: Archive
+        run: |
+          name="lanline-${{ matrix.platform }}-radio.${{ matrix.ext }}"
+          if [ "${{ matrix.ext }}" = zip ]; then
+            (cd pkg && 7z a "../$name" lanline)
+          else
+            tar -C pkg -czf "$name" lanline
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: server-${{ matrix.platform }}-radio
+          path: lanline-${{ matrix.platform }}-radio.${{ matrix.ext }}
+          if-no-files-found: error
+
+  android:
+    name: Android debug APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: client/web/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build APK (Gradle builds the web client the app bundles)
+        working-directory: client/Android
+        run: ./gradlew :app:assembleDebug --no-daemon
+      - run: cp client/Android/app/build/outputs/apk/debug/app-debug.apk lanline-debug.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: lanline-debug.apk
+          if-no-files-found: error
+
+  clippy:
+    # Default features (links libSoapySDR), all targets, warnings are errors.
+    # No `cargo fmt --check`: the tree predates any rustfmt policy and a
+    # default-config reformat would touch nearly every file.
+    name: Clippy
+    needs: web
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: server
+          key: clippy
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libsoapysdr-dev libopus-dev libclang-dev pkg-config
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: client/web/dist
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+        working-directory: server
+
+  voice:
+    # Keep the optional `voice-text` feature (TTS + candle Whisper STT)
+    # compiling. A check, not a release artifact.
+    name: Voice-text feature
+    needs: web
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: server
+          key: voice
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libsoapysdr-dev libopus-dev libclang-dev pkg-config espeak-ng libespeak-ng-dev
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: client/web/dist
+      - run: cargo clippy --locked --features voice-text -p lanline-server --all-targets -- -D warnings
+        working-directory: server
+      - run: "cargo test --locked --features voice-text -p lanline-server voice::"
+        working-directory: server
+
+  release:
+    name: Publish GitHub release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [version, demo, radio, android, clippy, voice]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: server-*
+          path: artifacts
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-apk
+          path: artifacts
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          cd artifacts
+          for f in lanline-*-demo.* lanline-*-radio.*; do
+            mv "$f" "lanline-$TAG-${f#lanline-}"
+          done
+          mv lanline-debug.apk "lanline-$TAG-android-debug.apk"
+          cat > ../notes.md <<NOTES
+          ## Which download?
+
+          - **\`-radio\`** drives a real SDR. Install SoapySDR first.
+          - **\`-demo\`** needs nothing installed but **cannot use a radio**; run it with \`--debug-tone\`.
+          - **\`.apk\`** is the Android client. It connects to a server on your network.
+
+          Step-by-step installation: https://jwkunz.github.io/LANline/
+          NOTES
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "LANline $TAG" \
+            --notes-file ../notes.md --generate-notes ./*

@@ -1,36 +1,45 @@
-# Rust
-/target
+# --- Server (Rust) ---
+/server/target/
 **/*.rs.bk
-
-# Node / web client
-node_modules/
-web/dist/
-web/.vite/
-web/*.local
-
-# Android client
-client/android/.gradle/
-client/android/build/
-client/android/app/build/
-client/android/local.properties
-client/android/captures/
-*.iml
-.idea/
-
-# Editor / OS
-*.swp
-*~
-.DS_Store
-
 # Recordings the server drops in its working directory
-/lanline-audio-*.wav
+/server/*.wav
 /*.wav
 /*.iq
-
-# Local environment overrides
+# Local launch overrides
+/server/scripts/run-server.env
+/server/scripts/fleet.toml
+/server/fleet.toml
 /.env
 /.env.local
 
-# Local server launch overrides
-/scripts/run-server.env
-/scripts/fleet.toml
+# --- Web client ---
+node_modules/
+/client/web/dist/
+/client/web/.vite/
+/client/web/*.local
+
+# --- Android client ---
+/client/Android/.gradle/
+/client/Android/build/
+/client/Android/app/build/
+/client/Android/app/src/main/assets/web/
+/client/Android/local.properties
+/client/Android/captures/
+*.iml
+.idea/
+
+# --- Book ---
+/book/book/
+
+# --- Editor / OS ---
+*.swp
+*~
+.DS_Store
+Thumbs.db
+__pycache__/
+
+# Build outputs and signing material
+*.apk
+*.aab
+*.keystore
+*.jks

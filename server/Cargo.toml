@@ -1,71 +1,76 @@
-[package]
-name = "lanline-server"
-version = "2.7.0"
-edition.workspace = true
-license.workspace = true
-rust-version.workspace = true
-authors.workspace = true
-repository.workspace = true
-homepage.workspace = true
-description = "LANline server: one SoapySDR radio, one DSP pipeline, a REST API + embedded web client + WebRTC audio"
-default-run = "lanline-server"
+# Cargo workspace for the LANline server side.
+#
+# Members:
+#   lanline-server/  the server: one SDR, one DSP pipeline. Also a library
+#                    (`lanline_server`) the hypervisor builds on.
+#   hypervisor/      launcher that runs one server process per radio and
+#                    aggregates their discovery (see ../docs/hypervisor.md).
+#
+# The clients live in ../client: web/ (npm/Vite, embedded into the server and
+# served at `/`) and Android/ (Gradle). Neither is part of this workspace.
+#
+# The version below is written by ../scripts/version.mjs from ../VERSION.
+[workspace]
+resolver = "2"
+members = ["lanline-server", "hypervisor"]
 
-[lib]
-name = "lanline_server"
-path = "src/lib.rs"
+[workspace.package]
+version = "2.8.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.75"
+authors = ["Jake Kunzler"]
+repository = "https://github.com/jwkunz/LANline"
+homepage = "https://github.com/jwkunz/LANline"
+description = "LAN-native SDR command & control — receive (and, opt-in, transmit) from a browser or Android app"
 
-[[bin]]
-name = "lanline-server"
-path = "src/main.rs"
+# Release binaries are shipped as standalone downloads (the web client is
+# embedded at build time, so one file is the whole server). Strip symbols to
+# keep that download small.
+[profile.release]
+strip = true
 
-[features]
-default = ["soapy"]
-# `soapy` links libSoapySDR (via radioconda). Build with
-# `--no-default-features` on a box without it: device enumeration is stubbed
-# and only `debug_tone` works.
-soapy = ["dep:soapysdr"]
-# `tts` — text-to-speech for the voice modes (`POST /radio/tx/say`). No Rust
-# deps: it shells out to `espeak-ng` (default) or `piper` (`--tts-voice`), so
-# one of those must be on PATH at runtime.
-tts = []
-# `stt` — speech-to-text on received transmissions (`GET /radio/transcript`).
-# Pure-Rust Whisper via candle; needs a local model dir (`--stt-model`).
-stt = ["dep:candle-core", "dep:candle-nn", "dep:candle-transformers", "dep:tokenizers"]
-voice-text = ["tts", "stt"]
-
-[dependencies]
-webrtc.workspace = true
-audiopus.workspace = true
-bytes.workspace = true
-num-complex.workspace = true
-tokio.workspace = true
-axum.workspace = true
-tower.workspace = true
-tower-http.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-tracing.workspace = true
-tracing-subscriber.workspace = true
-uuid.workspace = true
-clap.workspace = true
-anyhow.workspace = true
-thiserror.workspace = true
-if-addrs.workspace = true
-rand.workspace = true
-time.workspace = true
-mdns-sd.workspace = true
-rustfft.workspace = true
-tokio-util.workspace = true
-axum-server.workspace = true
-rustls.workspace = true
-rustls-pemfile.workspace = true
-rcgen.workspace = true
-sha2.workspace = true
-reqwest.workspace = true
-soapysdr = { workspace = true, optional = true }
-
-# --- stt (candle Whisper), all optional ---------------------------------
-candle-core = { version = "0.11", optional = true }
-candle-nn = { version = "0.11", optional = true }
-candle-transformers = { version = "0.11", optional = true }
-tokenizers = { version = "0.21", default-features = false, features = ["fancy-regex"], optional = true }
+[workspace.dependencies]
+tokio = { version = "1", features = ["full"] }
+axum = "0.8"
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["cors", "trace"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+clap = { version = "4", features = ["derive", "env"] }
+anyhow = "1"
+thiserror = "2"
+soapysdr = "0.4"
+if-addrs = "0.13"
+toml = "0.8"
+libc = "0.2"
+rand = "0.8"
+time = { version = "0.3", features = ["formatting", "parsing", "macros", "serde-well-known"] }
+# 0.13 is the last release of the classic webrtc-rs API (pre-0.20 Sans-I/O
+# rewrite); it has UDPMux so every peer shares the advertised audio_out port.
+webrtc = "0.13"
+audiopus = "0.2"
+bytes = "1"
+num-complex = "0.4"
+# Pure-Rust multicast-DNS responder: advertises `<name>.local` + an
+# `_lanline._tcp` service so a plain browser can reach the server by name.
+mdns-sd = "0.11"
+# FFT for the receiver-analysis waterfall (pure Rust, no system deps).
+rustfft = "6"
+# stream IQ recordings off disk without buffering them (they can be ~0.5 GB).
+tokio-util = { version = "0.7", features = ["io"] }
+# TLS for the C2 port (--tls). `-no-provider` + an explicit rustls/ring
+# provider keeps aws-lc-rs (and its cmake/NASM build) out of the tree — ring
+# is already here via webrtc.
+axum-server = { version = "0.7", default-features = false, features = ["tls-rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls-pemfile = "2"
+rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
+sha2 = "0.10"
+# Outbound HTTPS for ADS-B flight lookup (adsbdb.com). rustls+ring, no
+# OpenSSL and no aws-lc-rs — `rustls-tls` resolves to the ring-backed
+# `rustls-tls-webpki-roots` in reqwest 0.12, matching the stack already here.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
