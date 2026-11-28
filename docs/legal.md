@@ -162,7 +162,7 @@ public internet:** the ADS-B / AIS enrichment lookup.
 
 The station / repeater / satellite databases the web client uses (FM, AM,
 NWR, ham repeaters, APT orbital elements) are **bundled into the build** by
-the maintainer's `scripts/fetch-*.mjs` — the running server and clients do
+the maintainer's `client/web/scripts/fetch-*.mjs` — the running server and clients do
 not contact those sources.
 
 ---
@@ -172,7 +172,7 @@ not contact those sources.
 | Data | Source | Notes |
 |---|---|---|
 | FM / AM / NOAA-WX station locations | U.S. FCC LMS / CDBS public databases | public-domain U.S. government data |
-| Amateur repeater directory | [hearham.com](https://hearham.com) open repeater data | bundled snapshot; regenerate with `scripts/fetch-repeaters.mjs` |
+| Amateur repeater directory | [hearham.com](https://hearham.com) open repeater data | bundled snapshot; regenerate with `client/web/scripts/fetch-repeaters.mjs` |
 | Aircraft registration / type / route | [adsbdb.com](https://www.adsbdb.com) | community API; used live only for flight lookup; see their terms |
 | Vessel particulars / photo | [vesselfinder.com](https://www.vesselfinder.com) | used live only for vessel lookup; see their terms |
 | Satellite orbital elements (TLE) | CelesTrak / NOAA | bundled snapshot (`apt-tle.json`); ~1–2 week accuracy |

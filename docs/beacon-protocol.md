@@ -118,7 +118,7 @@ their host and offer a switch.
 3. Key servers by `server_id`; treat a server as gone after ~5 s (5 missed
    beacons) with no datagram.
 4. Connect using `c2_base_url` (or `advertised_host` + `ports.c2`), then drive
-   the [REST API](rest-api.md).
+   the [REST API](https://jwkunz.github.io/LANline/api/basics.html).
 
 ## Security note
 

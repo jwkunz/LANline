@@ -23,9 +23,9 @@ coordinate over the REST API.
 ## Quick start
 
 ```
-scripts/run-fleet.sh --config scripts/fleet.toml
+server/scripts/run-fleet.sh --config server/scripts/fleet.toml
 # or, no file:
-scripts/run-fleet.sh --radio driver=hackrf --radio driver=plutosdr --tls
+server/scripts/run-fleet.sh --radio driver=hackrf --radio driver=plutosdr --tls
 ```
 
 Then open `http://<host>:8720/` for the fleet index, or point any LANline
@@ -89,7 +89,8 @@ and only checked for being distinct strings.
 | Label | `--instance-label <label>` → `GET /api/v1/server`, beacons |
 
 `<state-dir>` defaults to `$XDG_STATE_HOME/lanline-hypervisor` (or
-`~/.local/state/lanline-hypervisor`); override with `--state-dir`.
+`~/.local/state/lanline-hypervisor`; `%LOCALAPPDATA%\lanline-hypervisor` on
+Windows); override with `--state-dir`.
 
 Children run with `--no-beacon --no-mdns` — the hypervisor owns discovery.
 
@@ -101,7 +102,8 @@ leaves a dead child down; `--max-restarts <n>` gives up after `n`.
 
 On `SIGINT`/`SIGTERM` the hypervisor sends `SIGINT` to every child (the same
 graceful path as Ctrl-C on a standalone server), waits up to 5 s each, then
-force-kills stragglers.
+force-kills stragglers. On Windows, Ctrl-C reaches the children directly (they
+share the console), and the hypervisor waits for them the same way.
 
 Child stdout/stderr is merged into the hypervisor's log, prefixed
 `[radio <i>]`.

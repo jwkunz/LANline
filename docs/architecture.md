@@ -26,7 +26,7 @@ deep dive: the DSP pipeline, each mode's decoder, and the design write-ups.
                                                   │ HTTP      │ SRTP/UDP │ UDP broadcast
                                                   ▼           ▼          ▼
                                           ┌───────────────────────────────────────────┐
-                                          │ web client (Vite/TS)   ·  Android (later)  │
+                                          │ web client (Vite/TS)   ·  Android app      │
                                           └───────────────────────────────────────────┘
 ```
 
@@ -36,7 +36,7 @@ Three advertised ports:
 |------|-----------|------|
 | `c2` | TCP / HTTP | REST API + WebRTC signaling + the embedded web client at `/` |
 | `audio_out` | UDP | WebRTC media (ICE host candidate) for the receive stream |
-| `audio_in` | UDP | Reserved — inbound Opus to modulate (phase 2) |
+| `audio_in` | UDP | Reserved and unused (microphone audio arrives over the receive WebRTC connection) |
 | `beast` | TCP | Beast binary Mode S feed (ADS-B); `0` when disabled |
 | `ais_nmea` | TCP | AIVDM (NMEA 0183) marine AIS feed; `0` when disabled |
 | `aprs` | TCP | TNC2 monitor-line APRS feed; `0` when disabled |
@@ -57,103 +57,9 @@ Reaching the server:
 
 ## Server module map
 
-```
-server/src/
-  lib.rs               pub mod list — the `lanline_server` library (the hypervisor builds on it)
-  main.rs              binary shim: parse config, probe device, start beacon + mDNS + HTTP(S)
-  config.rs            CLI (clap) + resolved runtime settings
-  tls.rs               --tls: load or self-sign (rcgen) the C2 cert, cache it
-  mdns.rs              multicast-DNS responder: <name>.local + _lanline._tcp on the C2 port
-  model.rs             all REST DTOs (serde), shared with handlers
-  state.rs             AppState: Arc<...> handles to RadioManager, SessionStore, beacon info
-  error.rs             ApiError -> (StatusCode, Json<error model>)
-
-  api/
-    mod.rs             axum Router, /api/v1 nesting, CORS, tracing layer
-    webui.rs           GET / + /*.json — the embedded single-file web client (staged by build.rs)
-    meta.rs            GET /health, GET /api/v1/server
-    devices.rs         GET /devices, GET/PUT /device, GET /device/health
-    modes.rs           GET /modes
-    presets.rs         GET /presets, POST /presets/{id}/apply
-    radio.rs           GET/PATCH /radio, start/stop, GET /radio/status
-    adsb.rs            GET /adsb/aircraft, GET /adsb/messages, GET /adsb/flight/{icao}
-    ais.rs             GET /ais/vessels, GET /ais/messages
-    aprs.rs            GET /aprs/stations, GET /aprs/packets
-    sessions.rs        session CRUD + heartbeat
-    audio.rs           WebRTC signaling: offer/ice/state/close
-    reserved.rs        phase-2 endpoints -> 501
-
-  discovery.rs         UDP beacon: pick ports, enumerate broadcast addrs, emit JSON at 1 Hz
-
-  flight/
-    mod.rs             FlightLookup (on AppState): adsbdb.com HTTPS proxy + TTL cache
-                       for GET /adsb/flight/{icao} — the one internet-facing feature,
-                       opt-out via --flight-lookup false
-  vessel/
-    mod.rs             VesselLookup (on AppState): vesselfinder.com proxy + TTL cache
-                       for GET /ais/vessel/{mmsi}; same --flight-lookup toggle
-
-  adsb/
-    mod.rs             AdsbShared: tracker + hex ring + Beast broadcast, on RadioManager
-    demod.rs           2 Msps PPM demod: magnitude, preamble gate, bit slice -> CRC-valid frames
-    message.rs         Mode S CRC-24 (+ 1-bit fix), DF17/18 ME decode (ident / position / velocity)
-    cpr.rs             Compact Position Reporting: global (even/odd) + local decode
-    tracker.rs         per-ICAO track table: CPR folding, trails, expiry, JSON snapshot
-    beast.rs           Beast binary encoder + TCP fan-out server
-
-  ais/
-    mod.rs             AisShared: vessel tracker + sentence ring + AIVDM broadcast
-    demod.rs           per-channel GMSK: NCO -> decimating FIR -> FM discriminator ->
-                       Gardner timing -> NRZI -> HDLC de-stuff / FCS
-    message.rs         ITU-R M.1371 field decode (types 1/2/3/4/5/18/19/21/24), 6-bit
-                       ASCII, AIVDM armor codec, X.25 FCS, ship-type labels
-    tracker.rs         per-MMSI vessel table: position + static merge, trails, expiry
-    nmea.rs            AIVDM sentence builder + TCP fan-out server
-
-  aprs/
-    mod.rs             AprsShared: station tracker + TNC2 line ring + TNC2 broadcast
-    demod.rs           1200-baud Bell 202 AFSK: NCO -> decimating FIR -> FM
-                       discriminator -> one-symbol sliding-DFT tone correlator ->
-                       open-loop bit clock -> NRZI -> shared-flag HDLC -> X.25 FCS
-    ax25.rs            AX.25 UI-frame decode (addresses + SSID + digipeater path),
-                       TNC2 rendering, test-only UI-frame encoder
-    parse.rs           APRS payload parse: uncompressed + base-91 compressed
-                       position, MIC-E, status, message; lat/lon/course/speed/alt
-    tracker.rs         per-callsign station table: position + comment merge, trails,
-                       range gate, expiry, JSON snapshot
-    feed.rs            TNC2 monitor-line TCP fan-out server
-
-  analysis/
-    mod.rs             AnalysisShared: Spectrum (panadapter + waterfall ring) +
-                       Analyzer (overlapped windowed rustfft -> dBFS, fftshift)
-                       + the IQ recorder handle
-    iq_wav.rs          IqRecorder: 2-channel int16 RIFF/WAVE (I,Q), header backpatch
-
-  radio/
-    mod.rs             RadioManager: owns config + pipeline task, hot-apply, telemetry;
-                       run_sdr (nbfm/wbfm/am -> Opus, picks FmChain/AmChain via
-                       the Chain enum), run_adsb / run_ais / run_aprs / run_apt /
-                       run_analysis (IQ -> tracks / raster / spectrum, no audio)
-    dsp.rs             FmChain (NBFM/WBFM) + AmChain (AM), sharing one
-                       decimate/squelch/resample skeleton; Nco/FirDecimator/
-                       Biquad/LinearResampler building blocks
-
-  audio/
-    opus.rs            audiopus encoder wrapper (20 ms, 48k, mono)
-    fanout.rs          tokio::sync::broadcast of encoded Opus frames
-
-  webrtc/
-    peer.rs            build RTCPeerConnection, attach Opus TrackLocalStaticSample,
-                       pump frames from a fanout subscription, expose state
-
-hypervisor/src/        the `lanline-hypervisor` launcher (see hypervisor.md)
-  main.rs              parse CLI, resolve, preflight, spawn, wait for signal
-  config.rs            --config fleet.toml + --radio shorthand -> Vec<RadioSpec>
-  devices.rs           soapysdr::enumerate -> serial=-qualified --device, de-collide
-  alloc.rs             bind-check every base+index TCP port before spawning
-  supervisor.rs        one tokio::process::Command per radio, backoff restart, SIGINT
-  discovery.rs         per-child LANLINE-BEACON + LANLINE-FLEET-BEACON + mDNS + GET /api/v1/fleet
-```
+The file-by-file layout is in the [code map](code-map.md#repository-layout). The
+server crate (`server/lanline-server`) is a library plus a thin binary, so that
+the [hypervisor](hypervisor.md) can reuse its networking and discovery code.
 
 ## Data / task model
 
@@ -189,101 +95,28 @@ minimum). The DSP chain:
 Examples: HackRF 2 000 000 → ÷40 → 50 000 → ×24/25 → 48 000; a NESDR at
 1 024 000 → ÷16 → 64 000 → ×3/4 → 48 000.
 
-## Phase status
+## Mode notes
 
-- **1a** — `model`/`error`/`state`, the full `api/` router, `discovery.rs`,
-  `registry` (SoapySDR enumeration + capability probe), in-memory `radio`
-  config.
-- **1b** — `audio/` (Opus frame type), `radio/` (`RadioManager`: synth source
-  → Opus → broadcast fan-out, on a dedicated thread), `media/` (`WebrtcEngine`:
-  UDP-muxed `audio_out`, one peer per session, send-only Opus track). `debug_tone`
-  = 440 Hz A4; other modes emit silence until 1c. `radio/start|stop|status` and
-  `sessions/{id}/audio/*` are live.
-- **1c** — real SoapySDR RX + `radio/dsp.rs` (LO-offset NCO → windowed-sinc
-  FIR decimation to ~50 kHz → polar FM discriminator → de-emphasis → audio
-  low-pass → amplitude-normalized noise squelch → linear resample to 48 kHz),
-  wired to `nbfm` mode with live retune (pipeline bounce). Device-range
-  validation on `PATCH /radio`. `--dump-wav <path>` writes the pre-Opus audio
-  for offline inspection.
-- **2c** — `adsb` mode: `adsb/` (2 Msps PPM demod → Mode S CRC/DF17-18 →
-  CPR → per-ICAO track table), `GET /api/v1/adsb/{aircraft,messages}`, a Beast
-  TCP feed (`--beast-port`, default 30005), and the web client's radar scope
-  (canvas, range rings, trails — no tiles).
-- **2v** — flight lookup: `flight/mod.rs` — tapping an ADS-B contact calls
-  `GET /api/v1/adsb/flight/{icao}`, which the server resolves from adsbdb.com
-  (aircraft-by-hex + route-by-callsign, concurrent) into a trimmed
-  `FlightInfo`, TTL-cached and de-duped across clients. The only feature that
-  reaches the internet — on by default, `--flight-lookup false` /
-  `LANLINE_FLIGHT_LOOKUP=0` disables it and drops the `flight-lookup`
-  capability. reqwest with rustls+ring (no OpenSSL/aws-lc). Web client shows
-  an expandable detail panel (tail/type/owner, origin → destination, photo)
-  under the selected row.
-- **2w** — vessel lookup: `vessel/mod.rs` — the same for AIS. Tapping a
-  vessel calls `GET /api/v1/ais/vessel/{mmsi}`, resolved from
-  vesselfinder.com's public embed JSON (`/api/pub/click/{mmsi}`) into a
-  `VesselInfo` (flag, GT/DWT, year built, dimensions, destination, photo;
-  name/type as a fallback). Same `--flight-lookup` toggle, separate
-  `vessel-lookup` capability. Detail panel reuses the `.ac-detail` styling.
-- **2d** — `ais` mode: `ais/` (two-channel 9600-baud GMSK → HDLC → ITU-R
-  M.1371 → per-MMSI vessel table), `GET /api/v1/ais/{vessels,messages}`, an
-  AIVDM TCP feed (`--ais-nmea-port`, default 10110), sharing the radar scope.
-- **2e** — `am` mode: `dsp::AmChain`, a sibling of `FmChain` sharing its
-  decimate/squelch/resample machinery with a plain AGC'd envelope detector in
-  place of the discriminator (`run_sdr` picks the chain via a small `Chain`
-  enum). Station-picker wizard (`web/src/am.ts`, `scripts/fetch-am.mjs`) mirrors
-  `wbfm`'s. See [below](#am-and-hackrf-mflf-sensitivity) for what to expect
-  from a HackRF at mediumwave.
-- **2f** — `apt` mode: `apt/demod.rs` is a fully self-contained physical-layer
-  decoder (own NCO/FIR/biquad/resampler, unit-tested with a synthesized
-  Sync-A/image-ramp scan line, no radio needed) — FM discriminate → synchronous
-  AM detection of the 2400 Hz subcarrier → resample to the 4160 words/sec APT
-  word rate → Sync-A cross-correlation locks each 2080-word scan line →
-  auto-leveled 909-pixel-per-channel image, accumulated in `apt::Image` and
-  exported as a small binary raster (`GET /api/v1/apt/{status,image}`, see
-  [rest-api.md](rest-api.md#noaa-apt-image-export)). Web client
-  (`web/src/apt.ts`) is a satellite-quick-pick + manual-frequency wizard with a
-  canvas that `putImageData`s the raster directly — no image crate on the
-  server, no `<img>` decode on the client. See
-  [below](#apt-line-sync-confidence-metric) for how "am I locked onto a real
-  pass" is decided. The wizard also predicts each satellite's next pass
-  (AOS/max-elevation) entirely client-side via SGP4 (`satellite.js`) against
-  a bundled TLE (`GET /apt-tle.json`, `scripts/fetch-apt-tle.mjs`) — no live
-  pass-prediction API, so it keeps working with no WAN access, at the cost
-  of the TLE snapshot going stale in 1-2 weeks (see
-  [rest-api.md](rest-api.md#predicting-the-next-pass)).
-- **2h** — `frs` mode: no new DSP at all — it's `dsp::FmChain` again (same
-  one `nbfm`/`wbfm` use), just with narrower catalog defaults matching FRS's
-  Part 95 emission mask, and a fixed 22-channel table
-  (`web/src/frs.ts`) in place of a continuous tunable band or a
-  station database (there's no directory to look up — anyone can be on any
-  channel from anywhere). Receive-only; see
-  [below](#frs-and-the-transmit-question) for why.
-- **2k** — `ham` mode: the fourth consumer of `dsp::FmChain` (after
-  `nbfm`/`wbfm`/`frs`), with amateur-NBFM catalog defaults (5 kHz deviation /
-  16 kHz channel). All the domain knowledge is client-side in
-  `web/src/ham.ts`: a per-band structure for 6 m – 23 cm, each carrying its
-  edges, conventional repeater offset, named simplex/calling frequencies (+
-  regular simplex grids), and the **voluntary ARRL band plan** as a list of
-  `{loHz, hiHz, use, fm}` segments. The wizard renders band tabs, the
-  simplex list as quick-tune rows, a band-bounded manual dial, and the
-  segment map with a live "you are here" marker (`patchLive` moves it as the
-  dial steps, since `structKey` only rebuilds the panel when the *band*
-  changes). Every VHF/UHF FM band is open to all licence classes, so there's
-  no privilege gating to enforce — the "privilege vs licence" hint is
-  informational. Follow-up commits added **CTCSS tone squelch**
-  ([below](#ctcss-tone-squelch)), a **repeater directory + manual entry**
-  ([below](#repeater-directory)), **amateur transmit** (simplex or through a
-  repeater's input+offset with an encoded uplink), and **DCS**
-  ([below](#dcs-digital-coded-squelch)) — decode + encode. Part 97 allows
-  homebrew/experimental transmit gear under an amateur licence (the operator
-  holds Amateur Extra, KZ4AZ), so a `ham` TX path is on firmer regulatory
-  footing than `frs`'s.
-- **2q** — `aprs` mode: `aprs/` (1200-baud Bell 202 AFSK → NRZI/HDLC → AX.25
-  UI frame → APRS payload parse → per-callsign station table),
-  `GET /api/v1/aprs/{stations,packets}`, a TNC2 monitor-line TCP feed
-  (`--aprs-port`, default 10152), sharing the radar scope. Self-contained
-  unit-tested demod; see [below](#aprs-receive-aprs) for the AFSK/HDLC
-  design notes.
+Development phases are listed in [roadmap.md](roadmap.md).
+
+- **`adsb`**: 2 Msps PPM demodulation, Mode S CRC with one-bit repair, DF17/18
+  decode, Compact Position Reporting, a per-ICAO track table and a Beast TCP
+  feed.
+- **`ais`**: two 9600-baud GMSK channels, HDLC, ITU-R M.1371 decode, a per-MMSI
+  vessel table and an AIVDM TCP feed.
+- **Flight and vessel lookup** (`flight/`, `vessel/`): server-side proxies for
+  adsbdb.com and vesselfinder.com with a shared TTL cache. The only features that
+  reach the internet; `--flight-lookup false` disables both. reqwest with rustls
+  and ring (no OpenSSL or aws-lc).
+- **`am`**: `dsp::AmChain`, a sibling of `FmChain` with an AGC'd envelope detector
+  in place of the discriminator.
+- **`apt`**: `apt/demod.rs` FM-demodulates, synchronously detects the 2400 Hz
+  subcarrier, resamples to 4160 words per second and locks each line on Sync-A.
+  The satellites it was written for were retired in 2025.
+- **`frs`** and **`ham`**: `dsp::FmChain` with different defaults. The channel
+  table, band plans and repeater handling live in the web client.
+- **`aprs`**: 1200-baud Bell 202 AFSK, HDLC, AX.25 UI frames, APRS payload parse,
+  a per-callsign station table and a TNC2 TCP feed.
 
 ### CTCSS tone squelch
 
@@ -360,7 +193,7 @@ polarity — the ham wizard's copy says so.
 A third `ham` commit added a repeater picker. It's entirely client-side and
 server-free (the server still only sees `mode: "ham"` + a `frequency_hz` +
 `mode_params`): a **Simplex / Repeaters** toggle in the wizard swaps the
-channel list for `web/src/ham.ts`'s `Repeater` records, filtered to the
+channel list for `client/web/src/ham.ts`'s `Repeater` records, filtered to the
 current band and distance-sorted when a location is set. Tapping a repeater
 tunes its **output** (the downlink — what you receive) and, if it transmits
 a tone (`tsq_hz`), sets that as RX tone squelch; the **input** (`output_hz +
@@ -369,7 +202,7 @@ the future TX path and shown in "Now playing". Manual repeaters live in
 `localStorage` (`lanline.repeaters.manual`), merged ahead of the bundled
 list; the add form pre-fills the offset from `conventionalOffsetHz()`.
 
-The bundled list is `GET /repeaters.json` — `scripts/fetch-repeaters.mjs`
+The bundled list is `GET /repeaters.json` — `client/web/scripts/fetch-repeaters.mjs`
 pulls [hearham.com](https://hearham.com)'s open API (one ~9 MB global JSON,
 no key; RepeaterBook's export API now needs an account), keeps FM-analog
 rows that aren't marked off-air and land in our VHF/UHF bands, dedupes a
@@ -646,7 +479,7 @@ FRS (Family Radio Service) is 22 fixed UHF channels — 462.5625–462.7125 MHz
 (channels 1–7, shared with GMRS, ≤2 W), 467.5625–467.7125 MHz (channels 8–14,
 FRS-exclusive, simplex only, ≤0.5 W), and 462.5500–462.7250 MHz (channels
 15–22, interstitial, shared with GMRS, ≤2 W) — all narrowband FM (≤2.5 kHz
-deviation, 12.5 kHz channel spacing). `web/src/frs.ts` hardcodes this table
+deviation, 12.5 kHz channel spacing). `client/web/src/frs.ts` hardcodes this table
 directly (it's a fixed FCC Part 95 channel plan, not something that changes
 or needs fetching); receive uses it exactly like `nbfm`, just retuning
 `FmChain` to each channel's frequency.
@@ -672,7 +505,7 @@ requires deliberate opt-in.
 #### Push-to-talk transmit
 
 `frs` and `ham` are the `tx_capable: true` modes. `POST /api/v1/radio/tx/key`
-(see [rest-api.md](rest-api.md#post-apiv1radiotxkey)) begins a
+(see [the API guide](../book/src/api/transmit.md#push-to-talk-voice)) begins a
 transmission; `POST /api/v1/radio/tx/unkey` ends it early (a hard 10s
 server-side cap ends it regardless, so a lost `unkey` request can't leave
 the transmitter keyed indefinitely). Both are gated behind `--enable-tx` +
@@ -694,8 +527,8 @@ everything from "stop RX" through "stop TX".
 
 **Live mic audio.** The uplink rides the *same* WebRTC connection the
 receive audio already uses (see
-[Audio — WebRTC signaling](rest-api.md#audio--webrtc-signaling)) — when
-FRS's PTT wizard has a mic stream, `web/src/audio.ts` adds it as an
+[Live audio](../book/src/api/audio.md)) — when
+FRS's PTT wizard has a mic stream, `client/web/src/audio.ts` adds it as an
 outgoing track via `RTCPeerConnection.addTrack`, which negotiates the
 connection bidirectionally by default; nothing else has to know or care
 that direction was negotiated one way or the other. Server-side,
@@ -752,7 +585,7 @@ wasn't taken, not just document that it should have been.
   silence — with no user-visible error. It "worked" when tested in a
   standalone browser because full Chrome ships that permission itself.
   `MODIFY_AUDIO_SETTINGS` is a normal (install-time, no-prompt) permission;
-  it's now in `client/android`'s manifest alongside `RECORD_AUDIO`.
+  it's now in `client/Android`'s manifest alongside `RECORD_AUDIO`.
 
 **Deviation and mic gain, live-tuned.** The catalog ships `deviation_hz: 4000`
 / `channel_bw_hz: 14000` for `frs` — wider than FRS's Part 95 narrowband mask
@@ -897,7 +730,7 @@ memory). Full reference: [hypervisor.md](hypervisor.md).
 
 To let the hypervisor reuse the server's non-pipeline pieces (`net` port
 allocation, `mdns`, the beacon payload shape) the crate is now a **library +
-binary**: `server/src/lib.rs` is the `pub mod` list, `src/main.rs` is the
+binary**: `lanline-server/src/lib.rs` is the `pub mod` list, `src/main.rs` is the
 `async fn main` shim, and `hypervisor/` depends on `lanline_server` as a lib.
 Two small additions to the server itself: `--instance-label` (a human name for
 the radio, echoed in `GET /api/v1/server` and the beacon) and `--server-id`
@@ -915,7 +748,7 @@ describing the group, per-child mDNS, and `GET /api/v1/fleet` on port 8720.
 
 ### Radio options panel
 
-`web/src/radio-options.ts` is a modal (⚙ in "Now playing") over the raw
+`client/web/src/radio-options.ts` is a modal (⚙ in "Now playing") over the raw
 SoapySDR tuner knobs — PPM correction, per-element gain sliders, analog
 bandwidth, sample rate, antenna, DC-offset mode, and free-form
 `device_settings` key/values. It reads the selected device's real ranges
@@ -952,7 +785,7 @@ into the panadapter trace and pushes a fresh instantaneous row into a
 `GET /api/v1/analysis/spectrum` serves that as a compact binary frame (magic
 `LWF1`): the f32 averaged spectrum plus any waterfall rows produced since the
 client's `seq` cursor, the rows quantised to `u8` over a *fixed wide* dB
-window (−150…+10 dBFS). The client (`web/src/analysis.ts`, `AnalysisView`)
+window (−150…+10 dBFS). The client (`client/web/src/analysis.ts`, `AnalysisView`)
 maps `u8` → colour over its *own* visible floor/ceiling, so dragging the
 dynamic range or swapping colour map is instant and local — as in GQRX. It
 keeps an offscreen waterfall bitmap it scrolls and blits (never redrawing

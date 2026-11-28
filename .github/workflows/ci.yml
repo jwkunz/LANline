@@ -106,6 +106,9 @@ jobs:
         run: |
           if [ "$RUNNER_OS" = Linux ]; then export RUSTFLAGS='-C link-arg=-Wl,-rpath,$ORIGIN'; fi
           cargo test --release --locked --no-default-features -p lanline-server
+      - name: Run the book's examples against this build
+        if: runner.os == 'Linux'
+        run: python3 book/examples/check_examples.py server/target/release/lanline-server
       - name: Package
         run: |
           set -euo pipefail
@@ -264,7 +267,7 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-      - uses: android-actions/setup-android@v3
+      # The runner image already has the Android SDK; Gradle fetches anything missing.
       - uses: gradle/actions/setup-gradle@v4
       - name: Build APK (Gradle builds the web client the app bundles)
         working-directory: client/Android

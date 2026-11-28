@@ -1,0 +1,54 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>LANline listener</title>
+<p>
+  <input id="url" size="32" value="http://localhost:8730">
+  <button id="go">Listen</button>
+  <span id="state"></span>
+</p>
+<audio id="player" autoplay controls></audio>
+<script>
+  const show = (text) => (document.getElementById("state").textContent = text);
+
+  async function call(url, token, body) {
+    const headers = { "Content-Type": "application/json" };
+    if (token) headers.Authorization = "Bearer " + token;
+    const reply = await fetch(url, { method: "POST", headers, body: JSON.stringify(body) });
+    if (!reply.ok) throw new Error(reply.status + " " + (await reply.text()));
+    return reply.json();
+  }
+
+  async function listen() {
+    const api = document.getElementById("url").value.replace(/\/$/, "") + "/api/v1";
+
+    // 1. A session, kept alive with heartbeats.
+    const session = await call(api + "/sessions", null, { client: { name: "listener" } });
+    const mine = api + "/sessions/" + session.session_id;
+    setInterval(() => call(mine + "/heartbeat", session.token),
+                session.heartbeat_interval_s * 1000);
+
+    // 2. A receive-only audio connection.
+    const pc = new RTCPeerConnection({ iceServers: [] });
+    pc.addTransceiver("audio", { direction: "recvonly" });
+    pc.ontrack = (e) => (document.getElementById("player").srcObject = e.streams[0]);
+    pc.onconnectionstatechange = () => show(pc.connectionState);
+
+    // 3. Make the offer and wait (up to 3 s) for the network addresses.
+    await pc.setLocalDescription(await pc.createOffer());
+    await new Promise((done) => {
+      if (pc.iceGatheringState === "complete") return done();
+      pc.onicegatheringstatechange = () => pc.iceGatheringState === "complete" && done();
+      setTimeout(done, 3000);
+    });
+
+    // 4. Swap descriptions with the server.
+    const answer = await call(mine + "/audio/offer", session.token,
+                              { type: "offer", sdp: pc.localDescription.sdp });
+    await pc.setRemoteDescription(answer);
+  }
+
+  document.getElementById("go").onclick = (e) => {
+    e.target.disabled = true;
+    listen().catch((err) => show(err.message));
+  };
+</script>

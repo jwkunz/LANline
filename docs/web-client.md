@@ -36,7 +36,7 @@ npm run preview    # serve the built bundle
 
 | File | Role |
 |------|------|
-| `src/types.ts` | TS mirrors of `server/src/model.rs` DTOs |
+| `src/types.ts` | TS mirrors of `server/lanline-server/src/model.rs` DTOs |
 | `src/api.ts` | typed `fetch` wrapper + `ApiError` + host normalization |
 | `src/audio.ts` | `AudioSession`: recvonly `RTCPeerConnection`, non-trickle offer |
 | `src/discovery.ts` | `window.LanlineNative` bridge (Android beacon discovery) |
@@ -53,9 +53,9 @@ npm run preview    # serve the built bundle
 Regenerate the station data (committed so builds need no network):
 
 ```sh
-node ../scripts/fetch-nwr.mjs     # ~1000 NWR transmitters, from NWS CCL.js
-node ../scripts/fetch-fm.mjs      # ~11k licensed FM stations, from the FCC FM Query
-node ../scripts/fetch-am.mjs      # ~4.3k licensed AM stations, from the FCC AM Query
+node scripts/fetch-nwr.mjs     # ~1000 NWR transmitters, from NWS CCL.js
+node scripts/fetch-fm.mjs      # ~11k licensed FM stations, from the FCC FM Query
+node scripts/fetch-am.mjs      # ~4.3k licensed AM stations, from the FCC AM Query
 ```
 
 `apt-tle.json` is regenerated the same way, but goes stale much faster (a
@@ -63,5 +63,5 @@ TLE is only accurate for 1-2 weeks, not indefinitely) — rerun it closer to
 when you actually need current pass predictions:
 
 ```sh
-node ../scripts/fetch-apt-tle.mjs   # NOAA-15/18/19 orbital elements, from Celestrak
+node scripts/fetch-apt-tle.mjs   # NOAA-15/18/19 orbital elements, from Celestrak
 ```

@@ -1,0 +1,14 @@
+[book]
+title = "The LANline Book"
+description = "Install LANline, use it, program it, and understand the radio behind it"
+authors = ["Jake Kunzler"]
+language = "en"
+src = "src"
+
+[build]
+create-missing = false
+
+[output.html]
+git-repository-url = "https://github.com/jwkunz/LANline"
+edit-url-template = "https://github.com/jwkunz/LANline/edit/main/book/{path}"
+site-url = "/LANline/"
