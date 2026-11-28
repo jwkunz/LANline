@@ -1,6 +1,8 @@
+use crate::error::ApiError;
 use crate::model::*;
 use crate::state::AppState;
 use axum::extract::State;
+use axum::http::Uri;
 use axum::Json;
 
 pub async fn health(State(st): State<AppState>) -> Json<HealthResponse> {
@@ -21,4 +23,9 @@ pub async fn server_info(State(st): State<AppState>) -> Json<ServerInfo> {
         capabilities: st.capabilities(),
         selected_device: st.registry.selected_summary(),
     })
+}
+
+/// Any path no route matches.
+pub async fn not_found(uri: Uri) -> ApiError {
+    ApiError::not_found(format!("no such path `{}`", uri.path()))
 }

@@ -109,14 +109,15 @@ A failed request has a status code of 400 or more and usually a body like this:
 | 403 | `forbidden` | the server does not allow this | e.g. start with `--enable-tx` |
 | 404 | `not_found` | no such thing | check the id or path |
 | 409 | `conflict` | not possible right now | start or stop the radio first |
-| 422 | `invalid_parameter` | a value is not acceptable | read `details` |
+| 415 | `unsupported_media_type` | the body was not declared as JSON | send `Content-Type: application/json` |
+| 422 | `invalid_parameter` | a name or value is not acceptable | read `message` and `details` |
 | 429 | `too_many_sessions` | session limit reached | delete unused sessions |
 | 500 | `internal` | something broke in the server | check the server's messages |
 | 501 | `not_implemented` | reserved for the future | |
 | 503 | `device_unavailable` | no usable radio | connect or select one |
 
-Two cases do **not** use this format: a body that is not valid JSON gets a
-plain-text message, and a path that does not exist gets an empty 404.
+A few mistakes get a plain-text or empty reply instead: a malformed session id or
+query string, and a method a path does not support (405).
 
 ## Conventions
 

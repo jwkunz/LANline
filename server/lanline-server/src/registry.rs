@@ -97,6 +97,13 @@ impl DeviceRegistry {
         self.select_by_args(&args)
     }
 
+    /// Pretend `info` is the selected device, for tests that need a device's
+    /// capabilities without any hardware.
+    #[cfg(test)]
+    pub(crate) fn select_for_test(&self, info: DeviceInfo) {
+        self.inner.lock().unwrap().selected = Some(info);
+    }
+
     /// Startup selection: honour a `driver=...` filter, else pick the most
     /// plausible SDR (SoapySDR also enumerates sound cards via the `audio`
     /// module, which we never auto-select). A failure here is not fatal — the
@@ -240,6 +247,30 @@ pub fn validate_against_device(
     }
 
     Ok(())
+}
+
+/// Remove the tuner settings in a preset that `dev` cannot accept: gain stages
+/// it does not have (or values outside their range) and an unsupported sample
+/// rate. Presets are written for one radio; the rest of the preset still
+/// applies, and the current values stay for what is removed.
+pub fn fit_preset_to_device(preset: &mut serde_json::Value, dev: &DeviceInfo) {
+    let Some(tuner) = preset.get_mut("tuner").and_then(|t| t.as_object_mut()) else {
+        return;
+    };
+    if let Some(gains) = tuner.get_mut("gain_elements_db").and_then(|g| g.as_object_mut()) {
+        gains.retain(|name, value| {
+            dev.rx.gain_elements.iter().any(|e| {
+                &e.name == name
+                    && value.as_f64().is_some_and(|v| {
+                        v >= e.range_db.min - 1e-6 && v <= e.range_db.max + 1e-6
+                    })
+            })
+        });
+    }
+    let rate = tuner.get("sample_rate_hz").and_then(|v| v.as_f64());
+    if rate.is_some_and(|r| !in_ranges(r, &dev.rx.sample_rate_ranges_hz)) {
+        tuner.remove("sample_rate_hz");
+    }
 }
 
 fn in_ranges(v: f64, ranges: &[crate::model::Range]) -> bool {

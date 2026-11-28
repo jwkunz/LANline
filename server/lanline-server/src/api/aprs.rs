@@ -2,7 +2,7 @@
 //! (`POST /aprs/tx`, session-gated, behind `--enable-tx`).
 
 use crate::aprs::Snapshot;
-use crate::error::{ApiError, ApiResult};
+use crate::error::{ApiError, ApiJson, ApiResult};
 use crate::model::now_utc;
 use crate::sessions::AuthedSession;
 use crate::state::AppState;
@@ -58,7 +58,7 @@ pub async fn packets(State(st): State<AppState>) -> Json<PacketsResponse> {
 pub async fn tx(
     State(st): State<AppState>,
     auth: AuthedSession,
-    body: Option<Json<Value>>,
+    body: Option<ApiJson<Value>>,
 ) -> ApiResult<Json<Value>> {
     if !st.radio_mgr.tx_enabled() {
         return Err(ApiError::forbidden("transmit is disabled on this server — see --enable-tx"));
@@ -84,7 +84,7 @@ pub async fn tx(
         return Err(ApiError::device_unavailable("selected device cannot transmit"));
     }
 
-    let body = body.map(|Json(v)| v).unwrap_or(Value::Null);
+    let body = body.map(|ApiJson(v)| v).unwrap_or(Value::Null);
     let source = body
         .get("source")
         .and_then(Value::as_str)

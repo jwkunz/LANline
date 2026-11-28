@@ -2840,7 +2840,7 @@ function sstvWizardHtml(): string {
       <div class="sstv-tools">
         <label>Mode <select id="sstv-mode">${modeOpts}</select></label>
         <label>Demod <select id="sstv-demod">${demodOpts}</select></label>
-        <label>Slant <input id="sstv-slant" type="number" step="20" value="${Number(mp.slant_ppm ?? 0)}" /> ppm</label>
+        <label>Slant <input id="sstv-slant" type="number" step="20" min="-2000" max="2000" value="${Number(mp.slant_ppm ?? 0)}" /> ppm</label>
         <button id="sstv-save" class="secondary">Save PNG</button>
       </div>
       <div class="sstv-presets">${presets}</div>
@@ -2928,7 +2928,8 @@ async function onSstvSelect(): Promise<void> {
   if (!state.client) return;
   const mode = panels.querySelector<HTMLSelectElement>("#sstv-mode")?.value ?? "auto";
   const demod = (panels.querySelector<HTMLSelectElement>("#sstv-demod")?.value ?? "usb") as SstvPrefs["demod"];
-  const slant = Number(panels.querySelector<HTMLInputElement>("#sstv-slant")?.value ?? 0) || 0;
+  const typed = Number(panels.querySelector<HTMLInputElement>("#sstv-slant")?.value ?? 0) || 0;
+  const slant = Math.max(-2000, Math.min(2000, typed)); // the server's range
   writeSstvPrefs({ mode, demod });
   try {
     const radio = await state.client.patchRadio({ mode_params: { mode, demod, slant_ppm: slant } });

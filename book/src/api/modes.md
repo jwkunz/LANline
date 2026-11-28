@@ -18,9 +18,9 @@ radio.patch("/radio", {"mode": "ham", "frequency_hz": 146_520_000,
   send in the same request.
 - **Changing `mode` does not change the frequency** or sample rate. Send
   `frequency_hz` too.
-- **The server does not check `mode_params` against the ranges below.** An
-  out-of-range or misspelled setting is accepted and may do nothing or sound
-  wrong. Stay inside the ranges.
+- **Settings are checked.** A name the mode does not have, a value that is not a
+  number, or one outside the ranges below is refused with `422`, and nothing
+  changes. A DCS code must be written with the digits 0 to 7.
 
 ## Which frequency to send
 

@@ -3,7 +3,7 @@
 //! posture as `/radio/status`); starting/stopping a recording needs a
 //! session token.
 
-use crate::error::{ApiError, ApiResult};
+use crate::error::{ApiError, ApiJson, ApiResult};
 use crate::state::AppState;
 use axum::body::Body;
 use axum::extract::{Query, State};
@@ -71,9 +71,9 @@ pub struct RecordBody {
 pub async fn record(
     State(st): State<AppState>,
     _auth: crate::sessions::AuthedSession,
-    body: Option<Json<RecordBody>>,
+    body: Option<ApiJson<RecordBody>>,
 ) -> ApiResult<Json<Value>> {
-    let body = body.map(|Json(b)| b).ok_or_else(|| ApiError::bad_request("body required"))?;
+    let body = body.map(|ApiJson(b)| b).ok_or_else(|| ApiError::bad_request("body required"))?;
     let a = st.radio_mgr.analysis();
 
     match body.action.as_str() {

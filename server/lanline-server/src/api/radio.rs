@@ -1,4 +1,4 @@
-use crate::error::{ApiError, ApiResult};
+use crate::error::{ApiError, ApiJson, ApiResult};
 use crate::model::*;
 use crate::sessions::AuthedSession;
 use crate::state::AppState;
@@ -14,8 +14,15 @@ pub async fn get_radio(State(st): State<AppState>) -> Json<RadioConfig> {
 pub async fn patch_radio(
     State(st): State<AppState>,
     _auth: AuthedSession,
-    Json(mut patch): Json<Value>,
+    ApiJson(patch): ApiJson<Value>,
 ) -> ApiResult<Json<RadioConfig>> {
+    apply_config_patch(&st, patch).map(Json)
+}
+
+/// The one way a client changes the radio configuration (`PATCH /radio` and
+/// preset apply): validate, store, then bring a running pipeline up to date.
+/// Nothing changes if any part of the patch is invalid.
+pub(crate) fn apply_config_patch(st: &AppState, mut patch: Value) -> ApiResult<RadioConfig> {
     let obj = patch
         .as_object_mut()
         .ok_or_else(|| ApiError::bad_request("body must be a JSON object"))?;
@@ -29,15 +36,16 @@ pub async fn patch_radio(
     let new_mode = obj.get("mode").and_then(Value::as_str).map(str::to_string);
     let supplied_mode_params = obj.get("mode_params").cloned();
 
-    let new_cfg = {
-        let radio = st.radio.lock().unwrap();
+    let (old, new) = {
+        let mut radio = st.radio.lock().unwrap();
         let mut merged =
             serde_json::to_value(&*radio).map_err(|e| ApiError::internal(e.to_string()))?;
+        reject_unknown_fields(&patch, &merged)?;
         merge_json(&mut merged, &patch);
 
         // A mode switch always rebuilds `mode_params` from that mode's
         // defaults (so stale keys from the previous mode don't leak through),
-        // with any `mode_params` supplied in the same PATCH layered on top.
+        // with any `mode_params` supplied in the same patch layered on top.
         if let Some(mode) = &new_mode {
             let mut mp = crate::catalog::default_mode_params(mode);
             if let Some(supplied) = &supplied_mode_params {
@@ -56,26 +64,52 @@ pub async fn patch_radio(
                     "allowed": crate::catalog::modes().iter().map(|m| m.id).collect::<Vec<_>>()
                 })));
         }
+        if let Some(supplied) = &supplied_mode_params {
+            crate::catalog::validate_mode_params(&cfg.mode, supplied)?;
+        }
 
         // Validate the tuner against the selected device's real capabilities.
         if let Some(dev) = st.registry.selected() {
             crate::registry::validate_against_device(&cfg, &dev)?;
         }
-        cfg
-    };
-
-    let (old, response) = {
-        let mut radio = st.radio.lock().unwrap();
-        let old = radio.clone();
-        *radio = new_cfg;
-        (old, radio.clone())
+        (std::mem::replace(&mut *radio, cfg.clone()), cfg)
     };
 
     // Hot-apply to a running pipeline: live retune/gain/filter where possible,
-    // a pipeline bounce for rate/mode/antenna/LO changes.
-    st.radio_mgr.apply_patch(&old, &response);
+    // a pipeline bounce for rate/mode/antenna/LO changes. The config lock must
+    // be released by now — a restart takes it again.
+    st.radio_mgr.apply_patch(&old, &new);
 
-    Ok(Json(response))
+    Ok(new)
+}
+
+/// Reject field names the configuration does not have, so that a typo is an
+/// error rather than a change that silently does nothing. `mode_params` is
+/// checked separately; the gain and device-setting maps take arbitrary keys.
+fn reject_unknown_fields(patch: &Value, current: &Value) -> ApiResult<()> {
+    for section in ["", "tuner", "audio"] {
+        let (patch, known) = if section.is_empty() {
+            (Some(patch), Some(current))
+        } else {
+            (patch.get(section), current.get(section))
+        };
+        let (Some(patch), Some(known)) =
+            (patch.and_then(Value::as_object), known.and_then(Value::as_object))
+        else {
+            continue; // a wrong type is reported by deserialization
+        };
+        if let Some(key) = patch.keys().find(|k| !known.contains_key(*k)) {
+            let dot = if section.is_empty() { "" } else { "." };
+            return Err(ApiError::invalid_parameter(format!(
+                "unknown field `{section}{dot}{key}`"
+            ))
+            .with_details(serde_json::json!({
+                "field": format!("{section}{dot}{key}"),
+                "allowed": known.keys().collect::<Vec<_>>()
+            })));
+        }
+    }
+    Ok(())
 }
 
 pub async fn start(State(st): State<AppState>, _auth: AuthedSession) -> ApiResult<Json<RadioConfig>> {
@@ -125,7 +159,7 @@ pub async fn stop(State(st): State<AppState>, _auth: AuthedSession) -> ApiResult
 pub async fn key_tx(
     State(st): State<AppState>,
     auth: AuthedSession,
-    body: Option<Json<Value>>,
+    body: Option<ApiJson<Value>>,
 ) -> ApiResult<Json<Value>> {
     // Server policy first, ahead of any other check — a consistent 403
     // regardless of mode/running/device state when TX is simply off.
@@ -153,7 +187,7 @@ pub async fn key_tx(
         return Err(ApiError::device_unavailable("selected device cannot transmit"));
     }
 
-    let body = body.map(|Json(v)| v).unwrap_or(Value::Null);
+    let body = body.map(|ApiJson(v)| v).unwrap_or(Value::Null);
     let gain_db = body.get("gain_db").and_then(Value::as_f64).unwrap_or(0.0).clamp(0.0, 61.0);
     // Repeater split + uplink CTCSS tone or DCS code (ham only; ignored/zeroed
     // for frs, a simplex Part 95 service).
@@ -236,7 +270,7 @@ pub async fn tx_log(
 pub async fn say(
     State(st): State<AppState>,
     auth: AuthedSession,
-    Json(body): Json<Value>,
+    ApiJson(body): ApiJson<Value>,
 ) -> ApiResult<Json<Value>> {
     if !st.radio_mgr.tx_enabled() {
         return Err(ApiError::forbidden("transmit is disabled on this server — see --enable-tx"));
@@ -298,13 +332,9 @@ pub async fn say(State(_st): State<AppState>, _auth: AuthedSession) -> ApiResult
 }
 
 /// Recognized text from received transmissions (`--stt`), newest last.
-pub async fn transcript(State(st): State<AppState>) -> Json<Value> {
-    let segs = st.radio_mgr.voice().transcript();
-    Json(serde_json::json!({
-        "time": crate::model::now_utc(),
-        "count": segs.len(),
-        "segments": segs,
-    }))
+pub async fn transcript(State(st): State<AppState>) -> Json<TranscriptResponse> {
+    let segments = st.radio_mgr.voice().transcript();
+    Json(TranscriptResponse { time: now_utc(), count: segments.len(), segments })
 }
 
 /// The whole transcript as one plain-text file (for the NWR "Download"
@@ -440,9 +470,9 @@ const SCAN_MAX_CHANNELS: usize = 4000;
 pub async fn scan(
     State(st): State<AppState>,
     _auth: AuthedSession,
-    body: Option<Json<ScanBody>>,
+    body: Option<ApiJson<ScanBody>>,
 ) -> ApiResult<Json<Value>> {
-    let body = body.map(|Json(b)| b).ok_or_else(|| ApiError::bad_request("body required"))?;
+    let body = body.map(|ApiJson(b)| b).ok_or_else(|| ApiError::bad_request("body required"))?;
     match body.action.as_str() {
         "stop" => {
             st.radio_mgr.scan_stop();
@@ -518,9 +548,9 @@ pub struct RecordBody {
 pub async fn record(
     State(st): State<AppState>,
     _auth: AuthedSession,
-    body: Option<Json<RecordBody>>,
+    body: Option<ApiJson<RecordBody>>,
 ) -> ApiResult<Json<Value>> {
-    let body = body.map(|Json(b)| b).ok_or_else(|| ApiError::bad_request("body required"))?;
+    let body = body.map(|ApiJson(b)| b).ok_or_else(|| ApiError::bad_request("body required"))?;
     let rec = st.radio_mgr.audio_rec();
 
     match body.action.as_str() {

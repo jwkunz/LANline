@@ -1,4 +1,4 @@
-use crate::error::{ApiError, ApiResult};
+use crate::error::{ApiError, ApiJson, ApiResult};
 use crate::model::*;
 use crate::sessions::AuthedSession;
 use crate::state::AppState;
@@ -19,7 +19,7 @@ pub async fn selected(State(st): State<AppState>) -> ApiResult<Json<DeviceInfo>>
 pub async fn select(
     State(st): State<AppState>,
     _auth: AuthedSession,
-    Json(sel): Json<DeviceSelector>,
+    ApiJson(sel): ApiJson<DeviceSelector>,
 ) -> ApiResult<Json<DeviceInfo>> {
     if st.radio.lock().unwrap().running {
         return Err(ApiError::conflict("stop the radio before selecting a device"));

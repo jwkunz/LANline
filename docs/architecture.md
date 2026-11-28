@@ -468,7 +468,7 @@ that 48 kHz audio and FM-modulates it to IQ, phase-continuous across calls.
 `POST /api/v1/sstv/tx` → `RadioManager::sstv_tx` → `PipelineCmd::SstvTx` →
 `sstv_tx_burst` inside `run_sstv` (mirrors `aprs_tx_burst`): deactivate RX,
 key the dial frequency straight, stream the modulated picture in ~0.25 s
-slabs (abortable via `stop`, capped at `MAX_SSTV_TX_SECS`), flush, retune and
+slabs (abortable via `stop`, capped at `sstv::encode::MAX_TX_SECS`), flush, retune and
 reactivate RX. The encoder ↔ decoder round trip is the primary unit test
 (`sstv::encode::tests`). Analog **television** (composite video) is a
 separate, wideband effort (planned).

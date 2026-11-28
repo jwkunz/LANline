@@ -662,7 +662,7 @@ impl RadioManager {
 
     /// Transmit `rgb` (row-major, `w*h*3` for `mode_key`'s geometry) as an FM
     /// SSTV picture on the running `sstv` pipeline — a streamed half-duplex
-    /// burst (RX drops for the picture's length, 30 s–4 min). Gated by
+    /// burst (RX drops for the picture's length, 36 s to about 4.5 min). Gated by
     /// `--enable-tx`; the API handler checks the mode / geometry.
     #[cfg(feature = "soapy")]
     pub fn sstv_tx(
@@ -2608,11 +2608,6 @@ fn aprs_tx_burst(
     Ok(())
 }
 
-/// Longest SSTV picture we will transmit (PD 180 is ~187 s; this leaves head
-/// room and caps pathological requests).
-#[cfg(feature = "soapy")]
-const MAX_SSTV_TX_SECS: f64 = 240.0;
-
 /// One streamed SSTV transmit burst: drop RX, key `tx_freq_hz` straight (FM,
 /// no LO offset — like [`aprs_tx_burst`]), encode `spec.rgb` to SSTV audio via
 /// [`crate::sstv::encode`], FM-modulate it in slabs and write it, then retune
@@ -2653,7 +2648,7 @@ fn sstv_tx_burst(
     telemetry.lock().unwrap().tx_keyed = true;
 
     let mut audio = crate::sstv::encode::encode(&spec.rgb, mode);
-    let max_samps = (MAX_SSTV_TX_SECS * crate::sstv::encode::TX_AUDIO_RATE) as usize;
+    let max_samps = (crate::sstv::encode::MAX_TX_SECS * crate::sstv::encode::TX_AUDIO_RATE) as usize;
     audio.truncate(max_samps);
     let secs = audio.len() as f64 / crate::sstv::encode::TX_AUDIO_RATE;
     tracing::info!(

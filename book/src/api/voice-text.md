@@ -51,12 +51,12 @@ more natural [Piper](https://github.com/rhasspy/piper) voices.
   "count": 1,
   "segments": [{"time": "2026-11-28T22:40:11Z", "rssi_dbfs": -34.1, "secs": 4.2,
                 "text": "meet at the north gate at three"}],
-  "time": [2026, 332, 22, 40, 12, 0, 0, 0, 0]
+  "time": "2026-11-28T22:40:12Z"
 }
 ```
 
-Note that the top-level `time` is currently a list of numbers (year, day of year,
-hour, ...) and not the usual text. Use the `time` inside each segment.
+The top-level `time` is when the server answered; each segment's `time` is when its
+text was recognized.
 
 - In `frs` and `ham`, each transmission becomes one segment when it ends.
 - In `nbfm`, `wbfm` and `am`, where the signal never stops, text arrives 20–30

@@ -1,5 +1,6 @@
 //! Static catalogs: demodulation modes and built-in presets.
 
+use crate::error::ApiError;
 use crate::model::{ModeInfo, ModeParamSpec, Preset};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -221,6 +222,96 @@ pub fn modes() -> Vec<ModeInfo> {
     ]
 }
 
+/// Settings a mode accepts as words, which the numeric catalog cannot express.
+const SSTV_DEMODS: &[&str] = &["usb", "lsb", "fm"];
+
+/// Check client-supplied `mode_params` for `mode` against the catalog. Every
+/// key must be one the mode has, with a value of the right type and in range.
+/// Returns the first violation as a `422` naming `mode_params.<key>`.
+pub fn validate_mode_params(mode: &str, params: &Value) -> Result<(), ApiError> {
+    let Some(info) = modes().into_iter().find(|m| m.id == mode) else {
+        return Ok(()); // the caller reports unknown modes
+    };
+    let Some(params) = params.as_object() else {
+        return Err(invalid("mode_params", "`mode_params` must be an object".into(), Value::Null));
+    };
+
+    for (key, value) in params {
+        let field = format!("mode_params.{key}");
+        if mode == "sstv" && (key == "demod" || key == "mode") {
+            validate_sstv_word(&field, key, value)?;
+            continue;
+        }
+        let Some(spec) = info.params.get(key.as_str()) else {
+            let mut known: Vec<&str> = info.params.keys().copied().collect();
+            if mode == "sstv" {
+                known.extend(["demod", "mode"]);
+            }
+            return Err(invalid(
+                &field,
+                format!("mode `{mode}` has no setting `{key}`"),
+                json!(known),
+            ));
+        };
+        let Some(n) = value.as_f64() else {
+            return Err(invalid(&field, format!("`{key}` must be a number"), json!("number")));
+        };
+        if let Some(choices) = &spec.enum_ {
+            if !choices.iter().any(|c| (c - n).abs() < 1e-9) {
+                return Err(invalid(
+                    &field,
+                    format!("`{key}` = {n} is not an allowed value"),
+                    json!(choices),
+                ));
+            }
+        }
+        let below = spec.min.is_some_and(|min| n < min);
+        let above = spec.max.is_some_and(|max| n > max);
+        if below || above {
+            return Err(invalid(
+                &field,
+                format!("`{key}` = {n} is out of range"),
+                json!({ "min": spec.min, "max": spec.max }),
+            ));
+        }
+        // A DCS code is octal digits written in decimal: 23 means D023.
+        if spec.unit == "octal" && (n.fract() != 0.0 || n.to_string().contains(['8', '9'])) {
+            return Err(invalid(
+                &field,
+                format!("`{key}` = {n} is not a code made of the digits 0-7"),
+                json!("octal digits"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_sstv_word(field: &str, key: &str, value: &Value) -> Result<(), ApiError> {
+    let word = value.as_str().unwrap_or_default();
+    let ok = if key == "demod" {
+        SSTV_DEMODS.iter().any(|d| d.eq_ignore_ascii_case(word))
+    } else {
+        word.eq_ignore_ascii_case("auto") || crate::sstv::modes::by_key(word).is_some()
+    };
+    if ok {
+        return Ok(());
+    }
+    let allowed = if key == "demod" {
+        json!(SSTV_DEMODS)
+    } else {
+        let mut keys = vec!["auto".to_string()];
+        keys.extend(crate::sstv::modes::MODES.iter().map(|m| {
+            m.name.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_lowercase()
+        }));
+        json!(keys)
+    };
+    Err(invalid(field, format!("`{key}` = {value} is not an allowed value"), allowed))
+}
+
+fn invalid(field: &str, message: String, allowed: Value) -> ApiError {
+    ApiError::invalid_parameter(message).with_details(json!({ "field": field, "allowed": allowed }))
+}
+
 /// Default `mode_params` object for a mode id (empty object if unknown).
 pub fn default_mode_params(mode: &str) -> Value {
     match modes().into_iter().find(|m| m.id == mode) {
@@ -270,4 +361,60 @@ pub fn base_capabilities() -> Vec<String> {
         .iter()
         .map(|s| s.to_string())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_and_presets_pass_validation() {
+        for m in modes() {
+            validate_mode_params(m.id, &default_mode_params(m.id))
+                .unwrap_or_else(|e| panic!("{} defaults: {}", m.id, e.message));
+        }
+        for p in presets() {
+            let mode = p.config["mode"].as_str().unwrap();
+            validate_mode_params(mode, &p.config["mode_params"])
+                .unwrap_or_else(|e| panic!("preset {}: {}", p.id, e.message));
+        }
+    }
+
+    #[test]
+    fn rejects_bad_settings() {
+        let bad = [
+            ("nbfm", json!({ "deviation_hz": 999_999 })),
+            ("nbfm", json!({ "deviation_hz": 10 })),
+            ("nbfm", json!({ "deemphasis_us": 60 })),
+            ("nbfm", json!({ "squelch": -80 })),
+            ("nbfm", json!({ "squelch_db": "-80" })),
+            ("nbfm", json!({ "squelch_db": null })),
+            ("nbfm", json!({ "ctcss_hz": 100.0 })),
+            ("ham", json!({ "dcs_code": 28 })),
+            ("ham", json!({ "dcs_code": 23.5 })),
+            ("sstv", json!({ "demod": "am" })),
+            ("sstv", json!({ "mode": "scottie9" })),
+            ("nbfm", json!({ "demod": "fm" })),
+            ("nbfm", json!(5)),
+        ];
+        for (mode, params) in bad {
+            assert!(validate_mode_params(mode, &params).is_err(), "{mode} accepted {params}");
+        }
+    }
+
+    #[test]
+    fn accepts_good_settings() {
+        let good = [
+            ("nbfm", json!({})),
+            ("nbfm", json!({ "squelch_db": -120, "deemphasis_us": 0 })),
+            ("ham", json!({ "ctcss_hz": 254.1, "dcs_code": 754, "dcs_invert": 1 })),
+            ("sstv", json!({ "demod": "LSB", "mode": "auto", "slant_ppm": -40 })),
+            ("sstv", json!({ "mode": "scottiedx" })),
+            ("adsb", json!({ "reference_lat": -33.9, "reference_lon": 151.2 })),
+        ];
+        for (mode, params) in good {
+            validate_mode_params(mode, &params)
+                .unwrap_or_else(|e| panic!("{mode} rejected {params}: {}", e.message));
+        }
+    }
 }

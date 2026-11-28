@@ -9,6 +9,11 @@ use std::f64::consts::PI;
 
 /// Audio sample rate the encoder emits (the TX chain's mic-audio rate).
 pub const TX_AUDIO_RATE: f64 = 48_000.0;
+
+/// Hard safety limit on one SSTV transmission, in seconds. It must exceed the
+/// longest mode in [`crate::sstv::modes::MODES`] (Scottie DX, about 270 s);
+/// a test enforces that.
+pub const MAX_TX_SECS: f64 = 300.0;
 const BLACK_HZ: f64 = 1500.0;
 const WHITE_HZ: f64 = 2300.0;
 
@@ -308,6 +313,21 @@ mod tests {
             let one = (mode.vis >> i) & 1 == 1;
             let target = if one { 1100.0 } else { 1300.0 };
             assert!((f - target).abs() < 60.0, "vis bit {i}: {f:.0} Hz, want {target}");
+        }
+    }
+
+    #[test]
+    fn every_mode_fits_the_tx_cap_and_matches_its_stated_duration() {
+        for mode in crate::sstv::modes::MODES {
+            let rgb = vec![0u8; mode.width * mode.height * 3];
+            let secs = encode(&rgb, mode).len() as f64 / TX_AUDIO_RATE;
+            assert!(secs < MAX_TX_SECS, "{}: {secs:.1} s exceeds the cap", mode.name);
+            let stated = mode.duration_secs();
+            assert!(
+                (secs - stated).abs() < 0.5,
+                "{}: encodes to {secs:.2} s but duration_secs() says {stated:.2} s",
+                mode.name
+            );
         }
     }
 }

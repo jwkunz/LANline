@@ -92,6 +92,7 @@ pub fn router(state: AppState) -> Router {
         .route("/apt-tle.json", get(webui::apt_tle))
         .route("/repeaters.json", get(webui::repeaters))
         .nest("/api/v1", v1)
+        .fallback(meta::not_found)
         .layer(TraceLayer::new_for_http())
         .layer(cors)
         .with_state(state)
@@ -142,6 +143,10 @@ mod tests {
     use tower::ServiceExt;
 
     async fn app() -> axum::Router {
+        app_with_registry().await.0
+    }
+
+    async fn app_with_registry() -> (axum::Router, Arc<DeviceRegistry>) {
         let config = Config::parse_from(["lanline-server", "--no-beacon"]);
         let registry = Arc::new(DeviceRegistry::new()); // no device selected
         let radio_cfg = Arc::new(Mutex::new(RadioConfig::default_noaa()));
@@ -160,13 +165,13 @@ mod tests {
             config,
             Ports { c2: 0, audio_out, audio_in: 0, beast: 0, ais_nmea: 0, aprs: 0 },
             Ipv4Addr::LOCALHOST.into(),
-            registry,
+            registry.clone(),
             sessions,
             radio_cfg,
             radio_mgr,
             webrtc,
         );
-        router(state)
+        (router(state), registry)
     }
 
     /// Same as `app()`, but built as if started with `--enable-tx` — for the
@@ -721,5 +726,232 @@ mod tests {
         .await;
         assert_eq!(s, StatusCode::OK);
         assert_eq!(b["running"], false);
+    }
+
+    async fn session(app: &axum::Router) -> String {
+        let (_, b) =
+            send(app, json_req("POST", "/api/v1/sessions", None, json!({ "client": { "name": "t" } })))
+                .await;
+        b["token"].as_str().unwrap().to_string()
+    }
+
+    async fn patch(app: &axum::Router, token: &str, body: Value) -> (StatusCode, Value) {
+        send(app, json_req("PATCH", "/api/v1/radio", Some(token), body)).await
+    }
+
+    #[tokio::test]
+    async fn transcript_time_is_an_rfc3339_string() {
+        let app = app().await;
+        let (s, b) = send(&app, get("/api/v1/radio/transcript")).await;
+        assert_eq!(s, StatusCode::OK);
+        let time = b["time"].as_str().expect("time is a string");
+        assert!(time.contains('T') && time.ends_with('Z'), "got {time}");
+        assert_eq!(b["count"], 0);
+    }
+
+    #[tokio::test]
+    async fn invalid_settings_are_rejected_and_change_nothing() {
+        let app = app().await;
+        let token = session(&app).await;
+        let (_, before) = send(&app, get("/api/v1/radio")).await;
+
+        for (body, field) in [
+            (json!({ "mode_params": { "deviation_hz": 999_999 } }), "mode_params.deviation_hz"),
+            (json!({ "mode_params": { "deemphasis_us": 60 } }), "mode_params.deemphasis_us"),
+            (json!({ "mode_params": { "sqelch_db": -80 } }), "mode_params.sqelch_db"),
+            (json!({ "mode": "ham", "mode_params": { "dcs_code": 89 } }), "mode_params.dcs_code"),
+            (json!({ "frequncy_hz": 1 }), "frequncy_hz"),
+            (json!({ "tuner": { "gain": 3 } }), "tuner.gain"),
+            (json!({ "audio": { "volume": 3 } }), "audio.volume"),
+        ] {
+            let mut body = body;
+            body["frequency_hz"] = json!(100_000_000);
+            let (s, b) = patch(&app, &token, body).await;
+            assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{field}: {b}");
+            assert_eq!(b["error"]["code"], "invalid_parameter");
+            assert_eq!(b["error"]["details"]["field"], field);
+        }
+
+        let (_, after) = send(&app, get("/api/v1/radio")).await;
+        assert_eq!(before, after);
+    }
+
+    #[tokio::test]
+    async fn the_config_can_be_sent_straight_back() {
+        let app = app().await;
+        let token = session(&app).await;
+        patch(&app, &token, json!({ "mode": "sstv", "mode_params": { "demod": "fm" } })).await;
+        let (_, config) = send(&app, get("/api/v1/radio")).await;
+        let (s, b) = patch(&app, &token, config.clone()).await;
+        assert_eq!(s, StatusCode::OK, "{b}");
+        assert_eq!(b, config);
+    }
+
+    #[tokio::test]
+    async fn bad_requests_use_the_error_model() {
+        let app = app().await;
+        let token = session(&app).await;
+        let raw = |content_type: Option<&str>, body: &str| {
+            let mut r = Request::builder()
+                .method("PATCH")
+                .uri("/api/v1/radio")
+                .header("authorization", format!("Bearer {token}"));
+            if let Some(ct) = content_type {
+                r = r.header("content-type", ct);
+            }
+            r.body(Body::from(body.to_string())).unwrap()
+        };
+
+        let (s, b) = send(&app, raw(Some("application/json"), "{oops")).await;
+        assert_eq!((s, &b["error"]["code"]), (StatusCode::BAD_REQUEST, &json!("bad_request")));
+
+        let (s, b) = send(&app, raw(None, "{}")).await;
+        assert_eq!(s, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        assert_eq!(b["error"]["code"], "unsupported_media_type");
+
+        // well-formed JSON of the wrong shape, on a typed body
+        let (s, b) = send(
+            &app,
+            json_req("POST", "/api/v1/radio/scan", Some(&token), json!({})),
+        )
+        .await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(b["error"]["code"], "invalid_parameter");
+
+        for path in ["/nope", "/api/v1/nope"] {
+            let (s, b) = send(&app, get(path)).await;
+            assert_eq!((s, &b["error"]["code"]), (StatusCode::NOT_FOUND, &json!("not_found")));
+        }
+    }
+
+    #[tokio::test]
+    async fn unreadable_sdp_offer_is_a_bad_request() {
+        let app = app().await;
+        let (_, b) =
+            send(&app, json_req("POST", "/api/v1/sessions", None, json!({}))).await;
+        let (token, id) = (b["token"].as_str().unwrap(), b["session_id"].as_str().unwrap());
+        let (s, b) = send(
+            &app,
+            json_req(
+                "POST",
+                &format!("/api/v1/sessions/{id}/audio/offer"),
+                Some(token),
+                json!({ "type": "offer", "sdp": "junk" }),
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
+        assert_eq!(b["error"]["code"], "bad_request");
+    }
+
+    #[tokio::test]
+    async fn applying_a_preset_reaches_the_running_pipeline() {
+        let app = app().await;
+        let token = session(&app).await;
+        patch(&app, &token, json!({ "mode": "debug_tone" })).await;
+        send(&app, json_req("POST", "/api/v1/radio/start", Some(&token), Value::Null)).await;
+
+        // Wait for the test tone to show up on the level meter.
+        let tone_level = || async {
+            let (_, b) = send(&app, get("/api/v1/radio/status")).await;
+            b["dsp"]["audio_level_dbfs"].as_f64().filter(|l| *l > -40.0)
+        };
+        let mut heard = false;
+        for _ in 0..100 {
+            if tone_level().await.is_some() {
+                heard = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(heard, "the tone never started");
+
+        let (s, b) = send(
+            &app,
+            json_req("POST", "/api/v1/presets/noaa-khb29/apply", Some(&token), Value::Null),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{b}");
+        assert_eq!(b["mode"], "nbfm");
+        assert!(b["mode_params"].get("tone_hz").is_none(), "old mode's settings remain");
+
+        // The restarted pipeline has no radio, so the tone is gone.
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert_eq!(tone_level().await, None, "the pipeline was not restarted");
+
+        send(&app, json_req("POST", "/api/v1/radio/stop", Some(&token), Value::Null)).await;
+    }
+
+    /// A radio with different gain stages and sample rates from a HackRF.
+    fn other_radio() -> crate::model::DeviceInfo {
+        use crate::model::{DeviceInfo, DeviceStatus, GainElement, Range, RxCapabilities};
+        DeviceInfo {
+            id: "test/1".into(),
+            driver: "test".into(),
+            label: "Test radio".into(),
+            serial: "1".into(),
+            soapy_args: "driver=lanline-test".into(),
+            status: DeviceStatus::Ready,
+            tx_capable: false,
+            rx: RxCapabilities {
+                channels: 1,
+                antennas: vec!["RX".into()],
+                frequency_ranges_hz: vec![Range::new(24e6, 1.7e9, 0.0)],
+                sample_rate_ranges_hz: vec![Range::new(2.5e6, 2.5e6, 0.0)],
+                bandwidth_ranges_hz: vec![],
+                // shares the name `LNA` with the preset, but not its range
+                gain_elements: vec![GainElement {
+                    name: "LNA".into(),
+                    range_db: Range::new(0.0, 15.0, 1.0),
+                }],
+                overall_gain_range_db: Range::new(0.0, 15.0, 1.0),
+                has_agc: false,
+                has_dc_offset_mode: false,
+                has_iq_balance_mode: false,
+                has_frequency_correction: false,
+                sensors: vec![],
+                setting_info: vec![],
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn a_preset_leaves_out_what_the_radio_cannot_take() {
+        let (app, registry) = app_with_registry().await;
+        registry.select_for_test(other_radio());
+        let token = session(&app).await;
+        let (s, b) = patch(&app, &token, json!({ "tuner": { "sample_rate_hz": 2_500_000 } })).await;
+        assert_eq!(s, StatusCode::OK, "{b}");
+
+        let (s, b) = send(
+            &app,
+            json_req("POST", "/api/v1/presets/noaa-khb29/apply", Some(&token), Value::Null),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{b}");
+        assert_eq!(b["frequency_hz"], 162_550_000);
+        assert_eq!(b["tuner"]["sample_rate_hz"], 2_500_000.0);
+        assert_eq!(b["tuner"]["gain_elements_db"], json!({}));
+
+        // Later changes are still accepted.
+        let (s, b) = patch(&app, &token, json!({ "frequency_hz": 162_400_000 })).await;
+        assert_eq!(s, StatusCode::OK, "{b}");
+    }
+
+    #[tokio::test]
+    async fn a_preset_outside_the_radios_range_is_rejected() {
+        let (app, registry) = app_with_registry().await;
+        let mut radio = other_radio();
+        radio.rx.frequency_ranges_hz = vec![crate::model::Range::new(1e9, 2e9, 0.0)];
+        registry.select_for_test(radio);
+        let token = session(&app).await;
+
+        let (s, b) = send(
+            &app,
+            json_req("POST", "/api/v1/presets/noaa-khb29/apply", Some(&token), Value::Null),
+        )
+        .await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+        assert_eq!(b["error"]["details"]["field"], "frequency_hz");
     }
 }

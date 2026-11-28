@@ -1,9 +1,12 @@
 //! The REST error model: every non-2xx response is
 //! `{ "error": { "code", "message", "details"? } }`.
 
+use axum::extract::rejection::JsonRejection;
+use axum::extract::{FromRequest, OptionalFromRequest, Request};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 
 #[derive(Debug)]
@@ -66,6 +69,48 @@ impl IntoResponse for ApiError {
             err["details"] = details;
         }
         (self.status, Json(json!({ "error": err }))).into_response()
+    }
+}
+
+/// `axum::Json` for request bodies, except that a body it cannot read is
+/// reported in the API's error model instead of as plain text.
+pub struct ApiJson<T>(pub T);
+
+impl<T, S> FromRequest<S> for ApiJson<T>
+where
+    T: DeserializeOwned,
+    S: Send + Sync,
+{
+    type Rejection = ApiError;
+
+    async fn from_request(req: Request, state: &S) -> Result<Self, ApiError> {
+        let Json(value) = <Json<T> as FromRequest<S>>::from_request(req, state).await?;
+        Ok(ApiJson(value))
+    }
+}
+
+impl<T, S> OptionalFromRequest<S> for ApiJson<T>
+where
+    T: DeserializeOwned,
+    S: Send + Sync,
+{
+    type Rejection = ApiError;
+
+    async fn from_request(req: Request, state: &S) -> Result<Option<Self>, ApiError> {
+        let body = <Json<T> as OptionalFromRequest<S>>::from_request(req, state).await?;
+        Ok(body.map(|Json(value)| ApiJson(value)))
+    }
+}
+
+impl From<JsonRejection> for ApiError {
+    fn from(rejection: JsonRejection) -> Self {
+        let status = rejection.status();
+        let code = match status {
+            StatusCode::UNSUPPORTED_MEDIA_TYPE => "unsupported_media_type",
+            StatusCode::UNPROCESSABLE_ENTITY => "invalid_parameter",
+            _ => "bad_request",
+        };
+        ApiError::new(status, code, rejection.body_text())
     }
 }
 

@@ -39,7 +39,26 @@ pub struct Mode {
     pub scottie_sync: bool,
 }
 
+/// Seconds of VIS header sent before every picture: leader (300 ms), break
+/// (10 ms), leader (300 ms), then eleven 30 ms bits (start, 8 data, parity,
+/// stop). Must match [`crate::sstv::encode::encode`].
+pub const VIS_SECS: f64 = 0.300 + 0.010 + 0.300 + 11.0 * 0.030;
+
 impl Mode {
+    /// Scan lines actually sent. The PD family carries two image rows in each
+    /// transmit line; every other mode sends one line per row.
+    pub fn transmit_lines(&self) -> usize {
+        match self.color {
+            Color::Pd => self.height / 2,
+            Color::Rgb { .. } | Color::Robot36 => self.height,
+        }
+    }
+
+    /// Nominal on-air time of one picture, VIS header included.
+    pub fn duration_secs(&self) -> f64 {
+        VIS_SECS + self.line * self.transmit_lines() as f64
+    }
+
     /// Component (sub-scan) count per transmit line.
     pub fn components(&self) -> usize {
         match self.color {

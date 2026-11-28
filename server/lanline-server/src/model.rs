@@ -366,6 +366,16 @@ pub struct TranscriptEntry {
     pub secs: f32,
 }
 
+/// `GET /api/v1/radio/transcript`.
+#[derive(Serialize, Clone, Debug)]
+pub struct TranscriptResponse {
+    #[serde(with = "time::serde::rfc3339")]
+    pub time: OffsetDateTime,
+    pub count: usize,
+    /// Newest last.
+    pub segments: Vec<TranscriptEntry>,
+}
+
 /// A demod-audio recording (`POST /api/v1/radio/record`), in progress or
 /// finished — the shape reported in `RadioStatus.recording.last` and by the
 /// start/stop endpoint.

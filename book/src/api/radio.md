@@ -85,8 +85,9 @@ The reply is the complete new configuration.
 
 ### What is checked
 
-With a radio selected, the frequency, sample rate, channel, antenna, gain mode
-and gains are checked against it. A bad value returns `422` naming the field, and
+Field names and [mode settings](modes.md) are always checked. With a radio
+selected, the frequency, sample rate, channel, antenna, gain mode and gains are
+also checked against it. A bad name or value returns `422` naming the field, and
 **nothing** is changed:
 
 ```json
@@ -96,9 +97,7 @@ and gains are checked against it. A bad value returns `422` naming the field, an
               "allowed": [{"min": 1000000.0, "max": 6000000000.0, "step": 0.0}]}}}
 ```
 
-With no radio selected these checks are skipped. Mode settings are never range
-checked, and unknown field names are ignored, so read the reply to confirm that
-your change took.
+With no radio selected, the checks against the radio are skipped.
 
 ### Live changes and restarts
 
@@ -174,6 +173,10 @@ curl "$URL/api/v1/presets"
 curl -X POST "$URL/api/v1/presets/noaa-khb29/apply" -H "Authorization: Bearer $TOKEN"
 ```
 
-One preset is built in: `noaa-khb29`, a weather radio setup on 162.550 MHz with
-HackRF gain names. Applying it **only updates the stored configuration**. If the
-radio is already running, stop and start it to hear the change.
+One preset is built in: `noaa-khb29`, a weather radio setup on 162.550 MHz.
+
+Applying a preset is the same as sending its settings with `PATCH /radio`: they are
+checked, and a running radio changes straight away. The preset's gain settings are
+for a HackRF; any your radio cannot accept are left out, as is a sample rate it
+does not support. If the radio cannot tune the frequency, you get `422` and nothing
+changes.

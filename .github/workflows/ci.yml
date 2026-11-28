@@ -368,7 +368,11 @@ jobs:
           - **\`-demo\`** needs nothing installed but **cannot use a radio**; run it with \`--debug-tone\`.
           - **\`.apk\`** is the Android client. It connects to a server on your network.
 
+          The Windows and macOS radio builds have not yet been tested with a radio.
+
           Step-by-step installation: https://jwkunz.github.io/LANline/
+
+          What changed: https://github.com/$GITHUB_REPOSITORY/blob/$TAG/docs/build_notes/${TAG#v}.md
           NOTES
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "LANline $TAG" \
             --notes-file ../notes.md --generate-notes ./*

@@ -1,4 +1,4 @@
-use crate::error::{ApiError, ApiResult};
+use crate::error::{ApiError, ApiJson, ApiResult};
 use crate::model::*;
 use crate::sessions::AuthedSession;
 use crate::state::AppState;
@@ -18,7 +18,7 @@ pub(crate) fn require_own(auth: &AuthedSession, id: Uuid) -> ApiResult<()> {
 
 pub async fn create(
     State(st): State<AppState>,
-    Json(req): Json<CreateSessionRequest>,
+    ApiJson(req): ApiJson<CreateSessionRequest>,
 ) -> ApiResult<(StatusCode, Json<CreateSessionResponse>)> {
     let resp = st.sessions.create(req.client)?;
     Ok((StatusCode::CREATED, Json(resp)))

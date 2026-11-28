@@ -39,7 +39,7 @@ pub struct TxQuery {
 }
 
 /// Transmit an image as FM SSTV on the running `sstv` pipeline — a streamed
-/// half-duplex burst (RX drops for the picture's length, 30 s–4 min).
+/// half-duplex burst (RX drops for the picture's length, 36 s to about 4.5 min).
 /// Requires `--enable-tx`, `sstv` mode, a tx-capable device, and the radio
 /// running.
 ///
@@ -92,8 +92,7 @@ pub async fn tx(
         .into_response();
     }
 
-    // Rough on-air time: VIS header (~0.9 s) + one line per output row.
-    let secs = 0.9 + mode.line * mode.height as f64;
+    let secs = mode.duration_secs();
 
     if let Err(e) =
         st.radio_mgr.sstv_tx(body.to_vec(), q.mode.clone(), gain_db, deviation_hz)

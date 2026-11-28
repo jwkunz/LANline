@@ -98,7 +98,7 @@ first.
 | `martin1` | 320 × 256 | 245,760 | 114 s |
 | `pd120` | 640 × 496 | 952,320 | 126 s |
 | `pd180` | 640 × 496 | 952,320 | 187 s |
-| `scottiedx` | 320 × 256 | 245,760 | 269 s, **cut off at 240 s** |
+| `scottiedx` | 320 × 256 | 245,760 | 270 s |
 
 This sends a red-to-blue test pattern:
 
@@ -117,9 +117,10 @@ radio.request("POST", "/sstv/tx?mode=robot36", bytes(pixels),
 {"transmitted": true, "mode": "Robot 36", "secs": 36.9, "bytes": 230400}
 ```
 
-The reply comes immediately, while the picture is still being sent. For the two PD
-formats, `secs` reports about **twice** the real time. Stopping the radio aborts a
-transmission. Gain and deviation come from `tx_gain_db` and `tx_deviation_hz`.
+The reply comes immediately, while the picture is still being sent; `secs` is the
+time it will take. Stopping the radio aborts a transmission, and the server never
+sends one longer than 300 seconds. Gain and deviation come from `tx_gain_db` and
+`tx_deviation_hz`.
 
 ## The transmit log
 

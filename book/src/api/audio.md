@@ -20,7 +20,8 @@ Audio is delivered with [WebRTC](../primer/networking.md#webrtc) as **Opus**,
 
 A second offer on the same session replaces the first connection. There are no
 relay servers, so the listener must be able to reach the server directly on the
-local network. An offer the server cannot read returns `500`.
+local network. An offer the server cannot read returns `400`, and leaves any
+existing connection alone.
 
 ## State
 
